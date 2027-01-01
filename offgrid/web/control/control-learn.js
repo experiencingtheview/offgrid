@@ -23,8 +23,39 @@
     if (streakNode && Number(p.streak_grace_remaining || 0) > 0) {
       streakNode.title = "One missed day can be bridged without losing your streak.";
     }
-    const due = Array.isArray(p.due_reviews) ? p.due_reviews.length : Number(p.due_reviews || 0);
-    setText("learn-due", Number.isFinite(due) ? due : 0);
+    if (p.due_reviews !== undefined) {
+      const due = Array.isArray(p.due_reviews) ? p.due_reviews.length : Number(p.due_reviews || 0);
+      setText("learn-due", Number.isFinite(due) ? due : 0);
+    }
+  };
+
+  const learnScoutArt = {
+    idle: "./assets/characters/scout/scout-master-fixed-eyes.webp",
+    greet: "./assets/characters/scout/scout-waving.webp",
+    teaching: "./assets/characters/scout/scout-teacher.webp",
+    correct: "./assets/characters/scout/scout-thumbs-up.webp",
+    wrong: "./assets/characters/scout/scout-expr-confused.webp",
+    complete: "./assets/characters/scout/scout-expr-celebrating.webp",
+    proud: "./assets/characters/scout/scout-expr-proud.webp",
+    curious: "./assets/characters/scout/scout-expr-surprised.webp",
+    sleepy: "./assets/characters/scout/scout-expr-sleepy.webp"
+  };
+
+  const learnScoutSay = (value) =>
+    typeof offgridTr === "function" ? offgridTr(String(value || "")) : String(value || "");
+
+  const setLearnScout = (mood, message) => {
+    const key = learnScoutArt[mood] ? mood : "idle";
+    const image = byId("learn-scout");
+    const card = byId("learn-scout-card");
+    if (image) {
+      const src = learnScoutArt[key];
+      if (image.getAttribute("src") !== src) image.setAttribute("src", src);
+      image.dataset.mood = key;
+    }
+    if (card) card.dataset.mood = key;
+    const bubble = byId("learn-scout-bubble-text");
+    if (bubble && message) bubble.textContent = learnScoutSay(message);
   };
 
   const masteryStateLabel = (row) => {
@@ -555,6 +586,13 @@
     const prefs = profile.preferences || profile || {};
     const progress = progressFrom(info);
     updateLearnStats(progress);
+    if (state.lesson) {
+      setLearnScout("teaching", "I'll show one phrase at a time. No rush.");
+    } else if (Number(progress.completed_lessons || 0) > 0) {
+      setLearnScout("proud", "Proud of you. Pick the next mission when you are ready.");
+    } else {
+      setLearnScout("greet", "Hi, I'm Scout. Pick a mission and we'll learn together. No streaks, no pressure.");
+    }
     populateDomainSelect(info.domains || domainsFrom(state.onboarding));
     const goals = Array.isArray(prefs.goals) ? prefs.goals : [];
     const selectedTopics = Array.isArray(prefs.topics) ? prefs.topics : [];
@@ -742,6 +780,7 @@
       state.lastAnswer = null;
       if (session.progress) updateLearnStats(progressFrom(session.progress));
       if (status) status.textContent = "Lesson ready.";
+      setLearnScout("teaching", "I'll show one phrase at a time. No rush.");
       renderLesson();
       const card = document.querySelector(".lesson-card");
       if (card && card.scrollIntoView) card.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1489,6 +1528,7 @@
         showFeedback(result);
         const finished = result.completed || state.stepIndex >= checkpoints.length - 1;
         if (finished) {
+          setLearnScout("complete", "Good session today. Rest well. Come back when you want.");
           state.lessonComplete = true;
           if (result.completed && result.model_answer) {
             // Keep the final teach-back model answer visible until the learner continues.
@@ -1501,9 +1541,11 @@
         } else {
           const next = Number.isInteger(result.next_step) ? result.next_step : state.stepIndex + 1;
           state.advanceReady = next;
+          setLearnScout("correct", "Nice — you got it.");
           if (submit) submit.textContent = "Next checkpoint";
         }
       } else {
+        setLearnScout("wrong", "No problem. Take another look. We will try again.");
         showFeedback(result);
       }
     } catch (error) {
@@ -1574,9 +1616,11 @@
       state.lesson = null;
       state.lessonComplete = false;
       state.lastAnswer = null;
+      if (typeof resetLanguageLesson === "function") resetLanguageLesson();
       setText("learn-data-note", "Progress reset.");
       showLessonEmpty();
       await loadLearning();
+      if (typeof loadLanguage === "function") await loadLanguage();
     } catch (error) {
       setError("lesson-error", friendlyApiError(error, "Progress could not be reset."));
     }
@@ -1595,11 +1639,13 @@
       state.lesson = null;
       state.lessonComplete = false;
       state.lastAnswer = null;
+      if (typeof resetLanguageLesson === "function") resetLanguageLesson();
       state.chatMessages = [];
       renderHomeChat();
       setText("learn-data-note", "Learning data deleted.");
       showLessonEmpty();
       await loadLearning();
+      if (typeof loadLanguage === "function") await loadLanguage();
     } catch (error) {
       setError("lesson-error", friendlyApiError(error, "Learning data could not be deleted."));
     }

@@ -7,6 +7,7 @@
   <title>OffGrid setup</title>
   <link rel="icon" href="/offgrid.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/setup.css">
+  <script src="/setup-i18n.js" defer></script>
   <script src="/setup.js" defer></script>
 </head>
 <body>
@@ -28,6 +29,26 @@
         account and no API key.
       </p>
 
+      <section id="setup-language-step" class="setup-language-step" aria-labelledby="setup-language-heading">
+        <p class="eyebrow">STEP ONE</p>
+        <h2 id="setup-language-heading">Step one: choose your language</h2>
+        <p class="setup-language-lede">
+          Choose the language OffGrid uses for setup, Scout and your default base
+          language in the Language lab. It also sets which language packs are offered.
+        </p>
+        <div class="step-one-row">
+          <label for="setup-language-select">Your language</label>
+          <select id="setup-language-select" autocomplete="off">
+            <option value="en">English — English</option>
+          </select>
+        </div>
+        <p class="step-one-hint">
+          English is the base interface. Spanish setup text is available now;
+          other choices fall back to English until their interface text is translated.
+        </p>
+        <p id="setup-language-note" class="step-one-note" role="status" aria-live="polite"></p>
+      </section>
+
       <section class="status" aria-live="polite" aria-atomic="true">
         <div class="status-head">
           <span id="status-dot" class="status-dot" aria-hidden="true"></span>
@@ -47,6 +68,13 @@
         <div id="model-options" class="model-choices" aria-label="Starter model choice">
           <p class="model-choices-hint">Default: Qwen2.5-Coder 0.5B, about 0.4 GB.</p>
         </div>
+
+        <section id="language-packs" class="language-packs" aria-labelledby="language-packs-heading" hidden>
+          <h2 id="language-packs-heading" class="pack-heading">Language packs (optional)</h2>
+          <p class="model-choices-hint">Choose the languages you want to learn. Each pack is a small file and stays on this computer. You can add or remove packs later.</p>
+          <div id="language-pack-options" class="pack-choices" aria-label="Language pack choice"></div>
+          <p id="language-pack-status" class="model-choices-hint" role="status" aria-live="polite"></p>
+        </section>
 
         <div class="actions">
           <button id="install" class="button primary" type="button">Set up OffGrid · about 0.4 GB</button>

@@ -46,7 +46,7 @@ if os.name == "nt":
 else:
     import fcntl
 
-from . import __version__, hardware, preflight, replacement
+from . import __version__, hardware, language_packs, preflight, replacement
 from .companion_apps import ChecklistError, ChecklistStore
 from .config import Config
 from .downloads import DownloadError, download as download_asset, sha256_file
@@ -621,6 +621,7 @@ class EasyController:
                 "disk_warning": self._disk_warning,
                 "deferred": self._deferred,
                 "models": models,
+                "language_packs": self.language_packs_status(),
                 "preflight": self._preflight.as_dict() if self._preflight else None,
                 "progress": {
                     "done": self._done,
@@ -629,6 +630,54 @@ class EasyController:
                     "label": _human_bytes(self._done) if self._done else "",
                 },
             }
+
+    # -- language packs --------------------------------------------------
+    def _language_pack_dirs(self) -> list:
+        return [self.app_root / language_packs.PACK_DIR_NAME]
+
+    def language_packs_status(self) -> Dict[str, Any]:
+        return language_packs.describe(
+            self.workspace_root, extra_dirs=self._language_pack_dirs()
+        )
+
+    def language_choice_status(self) -> Dict[str, Any]:
+        payload = self.language_packs_status()
+        return {
+            "ok": True,
+            "language": payload.get("install_language"),
+            **payload,
+        }
+
+    def apply_language_packs(self, payload: Any) -> Dict[str, Any]:
+        """Install or remove optional language packs from the setup page."""
+        with self._lock:
+            try:
+                selected = language_packs.parse_selection(payload)
+                language_packs.apply_selection(
+                    self.workspace_root,
+                    selected,
+                    extra_dirs=self._language_pack_dirs(),
+                )
+            except language_packs.PackError as exc:
+                raise EasyError(str(exc)) from None
+        return self.status()
+
+    def apply_language_choice(self, payload: Any) -> Dict[str, Any]:
+        """Save setup step one language choice and ensure its base pack exists."""
+        body = payload if isinstance(payload, dict) else {}
+        code = body.get("language", body.get("code", ""))
+        if not isinstance(code, str) or not code.strip():
+            raise EasyError("language is required")
+        with self._lock:
+            try:
+                language_packs.set_install_language(
+                    self.workspace_root,
+                    code.strip().lower(),
+                    extra_dirs=self._language_pack_dirs(),
+                )
+            except language_packs.PackError as exc:
+                raise EasyError(str(exc)) from None
+        return self.language_choice_status()
 
     def _set(
         self,
@@ -1478,6 +1527,9 @@ class EasyServer:
         if path == "/api/status":
             self._json(handler, 200, self.controller.status())
             return
+        if path == "/api/language-choice":
+            self._json(handler, 200, self.controller.language_choice_status())
+            return
         if path == "/api/apps":
             try:
                 self._json(handler, 200, self._apps_snapshot(parsed.query))
@@ -1487,7 +1539,7 @@ class EasyServer:
         if path == "/health":
             self._json(handler, 200, {"status": "ok", "app": "OffGrid setup"})
             return
-        if path in ("/setup.css", "/setup.js", "/offgrid.svg"):
+        if path in ("/setup.css", "/setup.js", "/setup-i18n.js", "/offgrid.svg"):
             self._static(handler, path.lstrip("/"))
             return
         self._json(handler, 404, {"error": {"message": "not found"}})
@@ -1565,6 +1617,26 @@ class EasyServer:
                     handler,
                     202,
                     self.controller.start_install(payload.get("model")),
+                )
+            except EasyError as exc:
+                self._json(handler, 400, {"error": {"message": str(exc)}})
+            return
+        if path == "/api/language-packs":
+            try:
+                self._json(
+                    handler,
+                    200,
+                    self.controller.apply_language_packs(payload),
+                )
+            except EasyError as exc:
+                self._json(handler, 400, {"error": {"message": str(exc)}})
+            return
+        if path == "/api/language-choice":
+            try:
+                self._json(
+                    handler,
+                    200,
+                    self.controller.apply_language_choice(payload),
                 )
             except EasyError as exc:
                 self._json(handler, 400, {"error": {"message": str(exc)}})

@@ -1155,6 +1155,57 @@ or `--listen`, saying **“hey Ada, fix the parser”** switches to Ada for that
 turn; the wake phrase must be at the start. Names are case-insensitive, up to
 48 characters, and cannot be `offgrid`.
 
+## Offline translation and Spanish localization
+
+OffGrid now has an offline translation round with no cloud, account or
+telemetry. The Studio **Translate** panel and `offgrid translate` translate
+short English and Spanish text with the local model. **Mesh text** mode keeps
+the input and output within 200 UTF-8 bytes so a short message can fit a radio
+text channel; OffGrid does not send radio traffic itself.
+
+```console
+ offgrid translate phrasebook
+ offgrid translate text --text "Where is the nearest hospital?" --to es
+ offgrid translate mesh --text "I need water." --to es
+ offgrid translate proof --model-file /path/to/model.gguf --device-label pixel-8
+ offgrid translate phrasebook --verify
+ offgrid translate status
+```
+
+The emergency phrasebook has 33 human-written English and Spanish phrases in
+six categories. The Phone Field page has a language selector and full Spanish
+labels, all 4 emergency cards, the 5 base checklists and the phrasebook; the
+4 later safety checklists stay in English. Read-aloud uses the local Spanish
+voice when installed or the browser voice as a fallback.
+
+The optional Spanish Piper reply voice is pinned by SHA-256 and installed
+separately with `sh scripts/termux_voice_setup.sh --install --tts-model-es`.
+
+**Verification rule:** a non-English language is marked verified only when a
+saved proof for this device passes model size, speed and all accuracy
+spot-checks. The proof reads the real size and SHA-256 of a local model file,
+is bound to this workspace's device id and platform, and rejects a
+self-reported size. It records average, p50, p95 and maximum latency against
+the 8.0 second budget. English is the base language. No model proof has been run
+on phone hardware in this round, so model translation, Spanish voice and
+voice-to-voice translation are **roadmap** items and **not verified on a phone**
+yet; the UI shows a draft warning and the status payload marks them as roadmap.
+Human-written Spanish Field and phrasebook text is not a model claim.
+`offgrid translate phrasebook --verify` runs 231 structural and round-trip
+checks over all 33 phrases.
+
+Spanish coverage is partial: the Phone Field page interface, its 4 cards and
+5 base checklists (the 4 later safety checklists stay in English), the
+phrasebook, the Studio core shell, Translate and Voice panels, sign-in and
+loading pages, Phone Home, AR Field and Command Center core navigation are
+localized with an **English / Español** selector. Long help text, deep
+tool panels, live server messages, chat replies, Learning Center and Library
+content remain English and are listed as gaps. Voice-to-voice translation goes
+through the phone hub to its loopback voice helper (the hub relays `/transcribe`
+and `/tts`), and has not been verified on a phone. See
+[docs/TRANSLATION.md](docs/TRANSLATION.md) for the exact rules, coverage and
+manual phone checks.
+
 ## Models that work well
 
 Anything on an OpenAI-compatible local endpoint works: llama.cpp, Ollama, LM Studio, vLLM, llama-cpp-python, text-generation-webui.

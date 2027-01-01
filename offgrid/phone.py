@@ -44,6 +44,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import ar
+from . import i18n
+from . import phrasebook
 from . import private
 from ._qrcodegen import QrCode
 from .companion_apps import ChecklistError, ChecklistStore
@@ -1339,8 +1341,9 @@ class PhoneGateway:
             self._ar_cache = (now, payload)
         return payload
 
-    def field_snapshot(self) -> Dict[str, Any]:
-        """Return read-only field cards and checklists for the phone page."""
+    def field_snapshot(self, lang: str = "en") -> Dict[str, Any]:
+        """Return read-only field cards, checklists and phrasebook for the phone page."""
+        locale = i18n.normalize_locale(lang)
         cards: List[Dict[str, Any]] = []
         checklists: List[Dict[str, Any]] = []
         try:
@@ -1368,7 +1371,7 @@ class PhoneGateway:
                 )
         except FieldModeError as exc:
             raise PhoneError("Field guidance could not be built: " + _safe_text(exc, 160), 503) from exc
-        return {
+        snapshot: Dict[str, Any] = {
             "ok": True,
             "app": "OffGrid Field",
             "cards": cards,
@@ -1380,7 +1383,12 @@ class PhoneGateway:
             "install_note": FIELD_INSTALL_NOTE,
             "pairing_test": FIELD_PAIRING_TEST,
             "updated_at": int(time.time()),
+            "locale": locale,
+            "languages": i18n.locale_names(),
+            "ui": i18n.ui_strings(locale),
+            "phrasebook": phrasebook.payload(locale),
         }
+        return i18n.localize_field_snapshot(snapshot, locale)
 
     def control(self, device: Any, point: Any, value: Any) -> Dict[str, Any]:
         try:
@@ -1734,7 +1742,8 @@ class PhoneGateway:
                 return
             if path == "/phone/api/field":
                 try:
-                    self._send_json(handler, 200, self.field_snapshot())
+                    requested = (query.get("lang") or [""])[0]
+                    self._send_json(handler, 200, self.field_snapshot(requested or "en"))
                 except PhoneError as exc:
                     self._send_error(handler, exc.status, str(exc))
                 return

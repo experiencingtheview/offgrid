@@ -8,11 +8,14 @@
   <meta name="description" content="OffGrid Command Center: local laptop control terminal, AI learning game, hub, security, drones, library and coding.">
   <title>OffGrid Command Center</title>
   <link rel="stylesheet" href="./control.css">
+  <link rel="stylesheet" href="./offgrid-i18n.css">
+  <script src="./control-i18n.js" defer></script>
   <script src="./control.js" defer></script>
   <script src="./control-local.js" defer></script>
   <script src="./control-chat.js" defer></script>
   <script src="./control-learn.js" defer></script>
   <script src="./control-field.js" defer></script>
+  <script src="./control-language.js" defer></script>
   <script src="./control-hub.js" defer></script>
   <script src="./control-security.js" defer></script>
   <script src="./control-library.js" defer></script>
@@ -249,11 +252,141 @@
             <div class="stat-pill"><span class="label">Reviews due</span><strong id="learn-due">0</strong></div>
           </div>
 
+          <section id="language-panel" class="card language-panel" aria-labelledby="language-heading">
+            <div class="card-head">
+              <div>
+                <p class="eyebrow">Offline phrase drills</p>
+                <h2 id="language-heading">Language lab</h2>
+              </div>
+              <button id="language-refresh" type="button" class="button small secondary">Refresh</button>
+            </div>
+            <div class="language-intro">
+              <p class="muted small">Learn practical phrases for your real life first, then survival, travel, everyday and social language. Every language is an optional pack; choose the language you speak and the language you want to learn below. No account, model or network is needed.</p>
+              <div id="language-scout-card" class="language-scout-card" data-mood="idle">
+                <figure class="language-scout-figure">
+                  <img id="language-scout" class="language-scout-art" src="./assets/characters/scout/scout-master-fixed-eyes.webp" alt="Scout" width="104" height="104" decoding="async">
+                </figure>
+                <div id="language-scout-bubble" class="language-scout-bubble" role="status" aria-live="polite">
+                  <p id="language-scout-bubble-text" class="language-scout-bubble-text">Hi, I'm Scout. Pick a phrase set and we'll practice together.</p>
+                  <p id="language-scout-echo" class="language-scout-echo" hidden></p>
+                </div>
+              </div>
+            </div>
+            <div class="language-course-row">
+              <label for="language-base">I speak</label>
+              <select id="language-base" autocomplete="off"></select>
+              <label for="language-select">I learn</label>
+              <select id="language-select" autocomplete="off"></select>
+            </div>
+            <p id="language-pair-status" class="muted small"></p>
+            <p id="language-empty" class="empty-note" hidden>No language packs are installed yet. Add a language you want to learn below, or choose one in setup.</p>
+            <details class="tool-section" id="language-life-section" open>
+              <summary>Life First</summary>
+              <p class="muted small">Every pack opens with words for your life: medical and emergency help, water, travel, food and local safety. Scout uses your local profile where one is saved.</p>
+              <div id="language-life-first" class="list-stack" aria-live="polite"></div>
+              <div class="button-row wrap">
+                <button id="language-start-life" type="button" class="button small primary">Start Life First lesson</button>
+              </div>
+            </details>
+            <details class="tool-section" id="language-scenarios-panel" open>
+              <summary>Scenario library</summary>
+              <p class="muted small">Role-play the learner's side of emergency, travel, daily and social situations. Emergency scenarios come right after Life First; daily and casual scenarios unlock with deeper tiers.</p>
+              <p id="language-scenario-counts" class="muted small"></p>
+              <div id="language-scenarios" class="list-stack" aria-live="polite"></div>
+            </details>
+            <details class="tool-section" id="language-packs-panel">
+              <summary>Language packs</summary>
+              <p class="muted small">Every language is an optional small data file. Removing a pack keeps your progress in learning.json; add it again to continue where you left off.</p>
+              <div id="language-pack-list" class="list-stack" aria-live="polite"></div>
+              <p id="language-pack-status" class="muted small" role="status" aria-live="polite"></p>
+            </details>
+            <div class="learn-stats" aria-label="Language progress">
+              <div class="stat-pill"><span class="label">Streak</span><strong id="language-streak">0 days</strong></div>
+              <div class="stat-pill"><span class="label">Phrases mastered</span><strong id="language-mastered">0 / 33</strong></div>
+              <div class="stat-pill"><span class="label">Reviews due</span><strong id="language-due">0</strong></div>
+              <div class="stat-pill"><span class="label">Daily goal</span><strong id="language-daily">0 / 1</strong></div>
+            </div>
+            <div class="button-row wrap">
+              <button id="language-start-daily" type="button" class="button small primary">Start daily lesson</button>
+              <button id="language-start-review" type="button" class="button small secondary">Practice due phrases</button>
+            </div>
+            <p id="language-status" class="muted small" role="status" aria-live="polite"></p>
+            <p id="language-error" class="error" role="alert" hidden></p>
+
+            <div id="language-lesson" class="language-lesson" hidden>
+              <div class="lesson-head">
+                <div>
+                  <p class="eyebrow"><span id="language-skill">Reading</span> · <span id="language-progress-label">1 of 6</span></p>
+                  <h3 id="language-lesson-title">Daily Spanish lesson</h3>
+                </div>
+              </div>
+              <div class="progress-track" aria-hidden="true"><div id="language-progress" class="progress-fill"></div></div>
+              <div class="step-box">
+                <p id="language-prompt" class="language-prompt"></p>
+                <p id="language-source" class="language-source"></p>
+                <p id="language-say" class="muted small"></p>
+                <p id="language-mesh-note" class="muted small" hidden></p>
+                <div id="language-audio-box" hidden>
+                  <div class="button-row wrap">
+                    <button id="language-audio" type="button" class="button small secondary">Play audio</button>
+                    <button id="language-audio-stop" type="button" class="button small secondary">Stop audio</button>
+                  </div>
+                  <p id="language-audio-status" class="muted small" role="status" aria-live="polite"></p>
+                </div>
+                <div id="language-options" class="choice-list language-options" hidden></div>
+                <form id="language-write-form" class="step-form" hidden>
+                  <label for="language-write-input">Your answer</label>
+                  <input id="language-write-input" type="text" maxlength="200" autocomplete="off" spellcheck="false">
+                  <div class="button-row">
+                    <button id="language-write-submit" type="submit" class="button primary">Check answer</button>
+                  </div>
+                </form>
+                <div id="language-speak-box" hidden>
+                  <div class="button-row wrap">
+                    <button id="language-reveal" type="button" class="button small secondary">Show phrase</button>
+                    <button id="language-said" type="button" class="button small primary">I said it</button>
+                    <button id="language-try-again" type="button" class="button small secondary">Try again</button>
+                  </div>
+                  <p id="language-reveal-text" class="language-source" hidden></p>
+                </div>
+                <div id="language-feedback" class="feedback-box" role="status" aria-live="polite" hidden></div>
+                <div class="button-row">
+                  <button id="language-next" type="button" class="button primary" hidden>Next phrase</button>
+                </div>
+              </div>
+            </div>
+
+            <p id="language-honesty" class="muted small">Listening drills use the local voice or the written pronunciation guide. Voice playback, speech recognition and model translation are unverified roadmap items.</p>
+            <div id="language-honesty-flags" class="language-honesty-flags" aria-live="polite"></div>
+            <details class="tool-section" id="language-tiers-panel">
+              <summary>Depth tiers</summary>
+              <p class="muted small">Tier 1 is survival phrases. Deeper tiers arrive language by language. This panel reports what is shipped and what is still missing.</p>
+              <div id="language-tiers" class="list-stack" aria-live="polite"></div>
+            </details>
+            <details class="tool-section" id="language-groups-panel">
+              <summary>Phrase groups</summary>
+              <div id="language-groups" class="list-stack" aria-live="polite"></div>
+            </details>
+            <details class="tool-section" id="language-mastery-panel">
+              <summary>Phrase mastery</summary>
+              <div id="language-mastery" class="list-stack" aria-live="polite"></div>
+            </details>
+            <p id="language-source-note" class="muted small"></p>
+          </section>
+
           <div id="learn-plan-panel" class="learn-layout">
             <div class="card learn-sidebar">
               <div class="card-head">
                 <h2>Your mission path</h2>
                 <button id="learn-refresh" type="button" class="button small secondary">Refresh</button>
+              </div>
+              <div id="learn-scout-card" class="language-scout-card learn-scout-card" data-mood="idle">
+                <figure class="language-scout-figure">
+                  <img id="learn-scout" class="language-scout-art" src="./assets/characters/scout/scout-master-fixed-eyes.webp" alt="Scout" width="72" height="72" decoding="async">
+                </figure>
+                <div id="learn-scout-bubble" class="language-scout-bubble" role="status" aria-live="polite">
+                  <p id="learn-scout-bubble-text" class="language-scout-bubble-text">Hi, I'm Scout. Pick a mission and we'll learn together. No streaks, no pressure.</p>
+                </div>
               </div>
               <p id="learn-profile-summary" class="muted small"></p>
               <p id="learn-personality" class="muted small"></p>

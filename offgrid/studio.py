@@ -13,6 +13,7 @@ same team.
 
 from __future__ import annotations
 
+import base64
 import copy
 import gzip
 import hashlib
@@ -28,13 +29,17 @@ import select
 import threading
 import zlib
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 import uuid
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from . import phrasebook as phrasebook_mod
+from . import translate as translate_mod
 from .agents import ROSTER, load_custom_agents
 from .config import Config
 from .guide import (
@@ -675,6 +680,36 @@ class _StaticAssetCache:
 # --------------------------------------------------------------------------
 # running the team
 # --------------------------------------------------------------------------
+LOCAL_VOICE_BASE = "http://127.0.0.1:8100"
+MAX_VOICE_AUDIO_BYTES = 4 * 1024 * 1024
+
+
+def _local_voice_call(path: str, body: bytes, content_type: str) -> Tuple[int, str, bytes]:
+    """Relay one request to the loopback phone voice helper on this host."""
+    request = urllib.request.Request(
+        LOCAL_VOICE_BASE + path,
+        data=body,
+        headers={"Content-Type": content_type},
+        method="POST",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=90) as response:
+            raw = response.read(MAX_VOICE_AUDIO_BYTES + 1)
+            if len(raw) > MAX_VOICE_AUDIO_BYTES:
+                return 502, "application/json", b'{"error":"voice helper response is too large"}'
+            return 200, str(response.headers.get("Content-Type") or "application/octet-stream"), raw
+    except urllib.error.HTTPError as exc:
+        try:
+            raw = exc.read(4000)
+        except Exception:
+            raw = b""
+        return int(exc.code or 502), "application/json", raw or b'{"error":"voice helper failed"}'
+    except Exception as exc:  # noqa: BLE001 - relay reports a clear local error
+        detail = json.dumps({"error": "the local voice helper did not answer: %s" % str(exc)[:200]})
+        return 503, "application/json", detail.encode("utf-8")
+
+
 class StudioRunner:
     """A serialized Team behind the browser app.
 
@@ -702,6 +737,7 @@ class StudioRunner:
             / getattr(config, "agents_file", ".offgrid/agents.json")
         )
         self.ui = UI(config)
+        self._translate_providers: Dict[str, Any] = {}
 
     def _build_team(self, config: Optional[Config] = None) -> Team:
         config = config or self.config
@@ -770,6 +806,86 @@ class StudioRunner:
             result = team.run(task, verify_override=config.verify_command)
             self._session.record_run(result)
             return _reply(result)
+
+    def _translation_provider(self, model: str = "") -> Tuple[str, Config, Any]:
+        """Return a local provider for translation only; never build a team."""
+        selected = str(model or "").strip()
+        key = ""
+        config = self.config
+        if selected and selected.casefold() != MODEL_ID:
+            entry = self.models.resolve(selected)
+            if entry is None:
+                raise StudioError(f"no model named '{selected}' is configured")
+            key = entry.name.casefold()
+            config = config_for_model(self.config, entry)
+        provider = self._translate_providers.get(key)
+        if provider is None:
+            provider = open_provider(config)
+            ok, message = provider.health()
+            if not ok:
+                raise StudioError(message)
+            self._translate_providers[key] = provider
+        return key, config, provider
+
+    def translate_status(self, lang: str = "en") -> Dict[str, Any]:
+        payload = translate_mod.languages_payload(self.workspace.root)
+        payload["phrasebook"] = phrasebook_mod.payload(lang)
+        payload["modes"] = [
+            {"id": "text", "label": "Text translation"},
+            {"id": "mesh", "label": "Mesh text (short message)"},
+            {"id": "voice", "label": "Voice via local phone helper"},
+        ]
+        payload["voice_note"] = (
+            "Voice translation uses the local phone voice helper (transcribe, "
+            "translate, speak). OffGrid sends no audio to a cloud service."
+        )
+        return payload
+
+    def translate_text(
+        self,
+        text: Any,
+        source: str = "en",
+        target: str = "es",
+        mode: str = "text",
+        model: str = "",
+    ) -> Dict[str, Any]:
+        with self._lock:
+            key, _config, provider = self._translation_provider(model)
+            result = translate_mod.translate_text(
+                translate_mod.make_translate_fn(provider),
+                text,
+                source=source,
+                target=target,
+                mode=mode,
+            )
+        result["model"] = key or "default"
+        result["verification"] = translate_mod.language_status(
+            self.workspace.root, result["language"]
+        )
+        return result
+
+    def translate_proof(
+        self,
+        language: str = "es",
+        model: str = "",
+        model_size_gb: Any = None,
+        device_label: str = "",
+    ) -> Dict[str, Any]:
+        with self._lock:
+            key, _config, provider = self._translation_provider(model)
+            model_file = translate_mod.model_file_from_workspace(
+                self.workspace.root, key or model
+            )
+            size = translate_mod.model_size_gb_from_file(model_file) if model_file else None
+            return translate_mod.run_language_proof(
+                self.workspace.root,
+                language,
+                translate_mod.make_translate_fn(provider),
+                model_key=key or model,
+                model_size_gb=size,
+                model_file=model_file,
+                device_label=device_label,
+            )
 
     def _home(self) -> HomeSetup:
         if self._home_setup is None:
@@ -1517,6 +1633,68 @@ class StudioChatRunner:
                 "agents": [{"agent": "ai", "turns": 1, "tool_calls": 0}],
             },
         }
+
+    def translate_status(self, lang: str = "en") -> Dict[str, Any]:
+        payload = translate_mod.languages_payload(self.workspace.root)
+        payload["phrasebook"] = phrasebook_mod.payload(lang)
+        payload["modes"] = [
+            {"id": "text", "label": "Text translation"},
+            {"id": "mesh", "label": "Mesh text (short message)"},
+            {"id": "voice", "label": "Voice via local phone helper"},
+        ]
+        payload["voice_note"] = (
+            "Voice translation uses the local phone voice helper (transcribe, "
+            "translate, speak). OffGrid sends no audio to a cloud service."
+        )
+        return payload
+
+    def translate_text(
+        self,
+        text: Any,
+        source: str = "en",
+        target: str = "es",
+        mode: str = "text",
+        model: str = "",
+    ) -> Dict[str, Any]:
+        key, config = self._selected(model)
+        with self._lock:
+            provider = self._provider(key, config)
+            result = translate_mod.translate_text(
+                translate_mod.make_translate_fn(provider),
+                text,
+                source=source,
+                target=target,
+                mode=mode,
+            )
+        result["model"] = key or "default"
+        result["verification"] = translate_mod.language_status(
+            self.workspace.root, result["language"]
+        )
+        return result
+
+    def translate_proof(
+        self,
+        language: str = "es",
+        model: str = "",
+        model_size_gb: Any = None,
+        device_label: str = "",
+    ) -> Dict[str, Any]:
+        key, config = self._selected(model)
+        with self._lock:
+            provider = self._provider(key, config)
+            model_file = translate_mod.model_file_from_workspace(
+                self.workspace.root, key or model
+            )
+            size = translate_mod.model_size_gb_from_file(model_file) if model_file else None
+            return translate_mod.run_language_proof(
+                self.workspace.root,
+                language,
+                translate_mod.make_translate_fn(provider),
+                model_key=key or model,
+                model_size_gb=size,
+                model_file=model_file,
+                device_label=device_label,
+            )
 
     def info(self) -> Dict[str, Any]:
         deferred = bool(getattr(self.config, "model_deferred", False))
@@ -3129,6 +3307,19 @@ class StudioServer:
             except StudioError as exc:
                 self._send_error(handler, 400, str(exc))
             return
+        if path == "/v1/offgrid/translate":
+            if not self._require_auth(handler, touch=False):
+                return
+            if self.runner is None or not hasattr(self.runner, "translate_status"):
+                self._send_error(handler, 503, "translation is not available in this Studio")
+                return
+            try:
+                query = urllib.parse.parse_qs(parsed.query)
+                lang = (query.get("lang") or ["en"])[0]
+                self._send_json(handler, 200, self.runner.translate_status(lang))
+            except translate_mod.TranslationError as exc:
+                self._send_error(handler, 400, str(exc))
+            return
         if path in ("/props", "/slots", "/tools", "/v1/models", "/v1/offgrid/info"):
             # The app polls /v1/offgrid/info in the background.  That is not
             # user activity, so it must not keep an idle session alive.
@@ -3898,6 +4089,101 @@ class StudioServer:
                 return
             except Exception as exc:  # noqa: BLE001 - browser needs a readable error
                 self._send_error(handler, 500, f"home setup stopped: {exc}")
+                return
+            self._send_json(handler, 200, result)
+            return
+        if path in (
+            "/v1/offgrid/translate",
+            "/v1/offgrid/translate/proof",
+            "/v1/offgrid/translate/transcribe",
+            "/v1/offgrid/translate/speech",
+        ):
+            if not self._require_auth(handler):
+                return
+            proof_request = path.endswith("/proof")
+            transcribe_request = path.endswith("/transcribe")
+            speech_request = path.endswith("/speech")
+            needed = "translate_proof" if proof_request else "translate_text"
+            if self.runner is None or not hasattr(self.runner, needed):
+                self._send_error(handler, 503, "translation is not available in this Studio")
+                return
+            body = self._read_json(handler)
+            if body is None:
+                return
+            try:
+                if transcribe_request:
+                    encoded = body.get("audio_base64")
+                    if not isinstance(encoded, str) or not encoded.strip():
+                        raise translate_mod.TranslationError("audio_base64 is required")
+                    try:
+                        audio = base64.b64decode(encoded, validate=True)
+                    except Exception as exc:  # noqa: BLE001 - bad browser input
+                        raise translate_mod.TranslationError("audio_base64 is not valid base64") from exc
+                    if not audio or len(audio) > MAX_VOICE_AUDIO_BYTES:
+                        raise translate_mod.TranslationError("audio is empty or too large")
+                    status, _ctype, raw = _local_voice_call("/transcribe", audio, "audio/wav")
+                    try:
+                        helper_payload = json.loads(raw.decode("utf-8"))
+                    except (UnicodeError, ValueError):
+                        helper_payload = {}
+                    if status != 200:
+                        message = ""
+                        if isinstance(helper_payload, dict):
+                            message = str(helper_payload.get("detail") or helper_payload.get("error") or "")
+                        self._send_error(handler, 503, message or "the local voice helper could not transcribe")
+                        return
+                    if not isinstance(helper_payload, dict):
+                        helper_payload = {}
+                    self._send_json(handler, 200, helper_payload)
+                    return
+                if speech_request:
+                    text = body.get("text")
+                    if not isinstance(text, str) or not text.strip():
+                        raise translate_mod.TranslationError("text is required for speech")
+                    if len(text) > 1200:
+                        raise translate_mod.TranslationError("text is too long for local speech")
+                    lang = str(body.get("lang") or "en").strip().lower()
+                    if lang not in ("en", "es"):
+                        raise translate_mod.TranslationError("lang must be en or es")
+                    voice = str(body.get("voice") or "")[:80]
+                    helper_body = json.dumps({"text": text, "lang": lang, "voice": voice}).encode("utf-8")
+                    status, _ctype, raw = _local_voice_call("/tts", helper_body, "application/json")
+                    if status != 200:
+                        message = "the local voice helper could not make Spanish speech"
+                        try:
+                            helper_payload = json.loads(raw.decode("utf-8"))
+                            if isinstance(helper_payload, dict):
+                                detail = helper_payload.get("detail") or helper_payload.get("error")
+                                if detail:
+                                    message = str(detail)
+                        except (UnicodeError, ValueError):
+                            pass
+                        self._send_error(handler, 503, message)
+                        return
+                    self._send(handler, 200, "audio/wav", raw)
+                    return
+                if proof_request:
+                    result = self.runner.translate_proof(
+                        language=str(body.get("language") or "es"),
+                        model=str(body.get("model") or ""),
+                        device_label=str(body.get("device_label") or ""),
+                    )
+                else:
+                    result = self.runner.translate_text(
+                        body.get("text"),
+                        source=str(body.get("source") or "en"),
+                        target=str(body.get("target") or "es"),
+                        mode=str(body.get("mode") or "text"),
+                        model=str(body.get("model") or ""),
+                    )
+            except translate_mod.TranslationError as exc:
+                self._send_error(handler, 400, str(exc))
+                return
+            except StudioError as exc:
+                self._send_error(handler, 400, str(exc))
+                return
+            except Exception as exc:  # noqa: BLE001 - browser needs a readable error
+                self._send_error(handler, 500, f"translation stopped: {exc}")
                 return
             self._send_json(handler, 200, result)
             return

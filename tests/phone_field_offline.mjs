@@ -202,4 +202,87 @@ await page.ready();
 assert.match(page.byId("field-error").textContent, /did not answer/);
 assert.equal(page.byId("field-connection").textContent, "Offline");
 
+// A saved Spanish copy restores its language, labels, phrasebook and offline notice.
+const spanishUi = {
+  connection: "Ayuda de emergencia local",
+  connection_offline_copy: "Copia sin conexión",
+  connection_old_offline_copy: "Copia sin conexión antigua",
+  offline_copy_loaded: "Copia sin conexión cargada. Guardada por última vez: {when}.",
+  offline_old_copy_loaded: "Copia sin conexión antigua cargada. Guardada por última vez: {when}.",
+  offline_earlier_session: "una sesión anterior",
+  offline_hub_reported: "El centro local informó: {reason}.",
+  offline_may_be_out_of_date: "Esta copia puede estar desactualizada.",
+  offline_connect_refresh: "Conéctese al centro local y actualice para obtener la guía más reciente.",
+  group_cards: "Tarjetas de emergencia",
+  group_checklists: "Listas de campo",
+  group_phrasebook: "Frases de emergencia",
+  kind_phrase: "Frase de emergencia",
+  kind_card: "Tarjeta de emergencia",
+  kind_checklist: "Lista de campo",
+  phrase_english: "Inglés",
+  phrase_spanish: "Español",
+  phrase_say: "Dígalo (guía aproximada)",
+  phrase_note: "El libro de frases es una ayuda para comunicarse, no es consejo médico ni legal. Use el número de emergencia local.",
+  default_heading: "Guía de campo de OffGrid",
+  speech_ready: "Leer en voz alta usa la voz integrada de este navegador.",
+  speech_missing: "Este navegador no tiene voz integrada. El texto completo está arriba.",
+  disclaimer: "Solo orientación general; no es consejo médico ni profesional.",
+  updated: "Actualizado {time}",
+};
+const spanishPayload = {
+  ok: true,
+  app: "OffGrid Field",
+  cards: [
+    { id: "first_aid", title: "Primeros auxilios", intro: "Llame primero.", text: "PRIMEROS AUXILIOS\nLLAME PRIMERO." },
+  ],
+  checklists: [
+    { id: "before_work", title: "Antes del trabajo de campo", summary: "Revise primero.", text: "ANTES\n1. Avise a alguien." },
+  ],
+  phrasebook: {
+    locale: "es",
+    phrases: [
+      { id: "help", es: "¡Ayuda!", en: "Help!", say: "AH-yoo-dah", category: "emergency", category_label: "Emergencia" },
+    ],
+  },
+  disclaimer: "Solo orientación general; no es consejo médico ni profesional.",
+  updated_at: nowSeconds(),
+  locale: "es",
+  ui: spanishUi,
+  asset_version: TEST_FIELD_ASSET_VERSION,
+};
+const spanishStorage = new Map();
+let spanishMode = "online";
+const spanishFetch = async () => {
+  if (spanishMode === "offline") throw new Error("offline");
+  return { status: 200, ok: true, json: async () => JSON.parse(JSON.stringify(spanishPayload)) };
+};
+const spanishPage = createPhoneFieldPage({
+  source,
+  storage: spanishStorage,
+  fetchImpl: spanishFetch,
+  version: TEST_FIELD_ASSET_VERSION,
+});
+await spanishPage.ready();
+assert.equal(spanishPage.document.documentElement.lang, "es");
+const onlinePhrase = spanishPage.list.children.find(
+  (child) => child.tagName === "BUTTON" && child.dataset.kind === "phrase"
+);
+assert.ok(onlinePhrase, "the Spanish phrasebook should be listed online");
+spanishMode = "offline";
+spanishPage.byId("field-refresh").dispatch("click");
+await spanishPage.ready();
+assert.equal(spanishPage.document.documentElement.lang, "es", "offline copy should keep the saved language");
+assert.equal(spanishPage.byId("field-connection").textContent, "Copia sin conexión");
+assert.match(spanishPage.byId("field-notice").textContent, /Copia sin conexión cargada/);
+assert.equal(spanishPage.byId("field-pair-status").textContent, "");
+assert.equal(spanishPage.buttonCount(), 3, "offline copy should show the saved card, checklist and phrasebook");
+const offlinePhrase = spanishPage.list.children.find(
+  (child) => child.tagName === "BUTTON" && child.dataset.kind === "phrase"
+);
+assert.ok(offlinePhrase, "the saved phrasebook should stay after an offline reload");
+offlinePhrase.dispatch("click");
+assert.equal(spanishPage.byId("field-heading").textContent, "¡Ayuda!");
+assert.equal(spanishPage.byId("field-kind").textContent, "Frase de emergencia");
+assert.match(spanishPage.byId("field-text").textContent, /Español: ¡Ayuda!/);
+
 console.log("PHONE_FIELD_OFFLINE_OK");

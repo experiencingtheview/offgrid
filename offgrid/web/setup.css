@@ -560,6 +560,92 @@ summary:focus-visible {
   .status { padding: 0.95rem; }
 }
 
+/* Step one: language choice (first-run setup) */
+.setup-language-step {
+  margin: 0 0 1.15rem;
+  padding: 1rem 1.05rem;
+  border: 1px solid rgba(198, 243, 111, 0.32);
+  border-radius: 0.9rem;
+  background: linear-gradient(145deg, rgba(198, 243, 111, 0.08), rgba(0, 0, 0, 0.12) 62%);
+}
+
+.setup-language-step h2 {
+  margin: 0.35rem 0 0.35rem;
+  color: var(--ink);
+  font-size: clamp(1.2rem, 3.4vw, 1.55rem);
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+}
+
+.setup-language-lede {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.6;
+}
+
+.step-one-row {
+  display: grid;
+  gap: 0.4rem;
+  margin-top: 0.85rem;
+}
+
+.step-one-row label {
+  color: var(--ink);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.step-one-row select {
+  width: 100%;
+  min-height: 2.65rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 0.55rem;
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.88rem;
+  cursor: pointer;
+}
+
+.step-one-row select:focus-visible {
+  border-color: var(--lime);
+  outline: 2px solid rgba(198, 243, 111, 0.35);
+  outline-offset: 1px;
+}
+
+.step-one-row select:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.step-one-hint {
+  margin: 0.55rem 0 0;
+  color: #9bad9d;
+  font-size: 0.76rem;
+  line-height: 1.5;
+}
+
+.step-one-note {
+  min-height: 1.1em;
+  margin: 0.45rem 0 0;
+  color: var(--lime);
+  font-family: var(--mono);
+  font-size: 0.68rem;
+}
+
+/* Optional language packs (first-run setup) */
+.language-packs { margin: 0.9rem 0 0.2rem; text-align: left; }
+.pack-heading { font-size: 0.95rem; margin: 0 0 0.25rem; }
+.pack-choices { display: grid; gap: 0.4rem; margin: 0.5rem 0; }
+.pack-core { margin: 0; font-size: 0.9rem; }
+.pack-core small { opacity: 0.8; }
+.pack-option { display: flex; gap: 0.55rem; align-items: flex-start; padding: 0.45rem 0.55rem; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 8px; cursor: pointer; }
+.pack-option input { margin-top: 0.2rem; width: 1.05rem; height: 1.05rem; flex: none; }
+.pack-option span { display: grid; gap: 0.1rem; }
+.pack-option small { opacity: 0.8; }
+
 /* Phone-hub app checklist (shown on Android only). */
 .phone-apps {
   margin-top: 1.4rem;

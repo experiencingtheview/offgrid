@@ -1,0 +1,87 @@
+{
+  "format": "offgrid.language-pack/1",
+  "pack_version": 1,
+  "code": "ur",
+  "order": 17,
+  "name": "Urdu",
+  "native_name": "اردو",
+  "direction": "rtl",
+  "content_status": "starter-set-dictionary-checked",
+  "review_note": "Urdu starter set checked against dictionaries and reference guides. Not reviewed by a native speaker; voice playback, speech recognition and model translation are unverified roadmap items.",
+  "tiers": {
+    "1": {
+      "title": "Survival phrases",
+      "phrases": {
+        "help": {
+          "text": "بچاؤ!",
+          "say": "buh-CHOW"
+        },
+        "i-need-help": {
+          "text": "مجھے مدد کی ضرورت ہے۔",
+          "say": "moo-jhay muh-dud kee zuh-roo-rut hai"
+        },
+        "call-ambulance": {
+          "text": "ایمبولینس بلائیں!",
+          "say": "em-boo-lens boo-LAA-ain"
+        },
+        "doctor": {
+          "text": "مجھے ڈاکٹر کی ضرورت ہے۔",
+          "say": "moo-jhay DAAK-tar kee zuh-roo-rut hai"
+        },
+        "hospital": {
+          "text": "ہسپتال کہاں ہے؟",
+          "say": "HUS-puh-TAAL kuh-HAAN hai"
+        },
+        "medicine": {
+          "text": "مجھے دوا کی ضرورت ہے۔",
+          "say": "moo-jhay duh-WAA kee zuh-roo-rut hai"
+        },
+        "food": {
+          "text": "مجھے کھانا چاہیے۔",
+          "say": "moo-jhay KHAA-naa chah-hee-yay"
+        },
+        "water": {
+          "text": "پینے کا پانی کہاں ملے گا؟",
+          "say": "PEE-nay kaa PAA-nee kuh-HAAN mi-lay-GAA"
+        },
+        "lost": {
+          "text": "میں راستہ بھول گیا ہوں۔",
+          "say": "main RAA-sta BHOOL guh-yaa hoon",
+          "note": "Female speaker: میں راستہ بھول گئی ہوں (guh-ee hoon)."
+        },
+        "careful": {
+          "text": "خبردار!",
+          "say": "khuh-bur-DAAR"
+        },
+        "do-not-enter": {
+          "text": "اندر نہ جائیں۔",
+          "say": "UN-dar na JAA-ain"
+        },
+        "speak-english": {
+          "text": "کیا آپ انگریزی بولتے ہیں؟",
+          "say": "kyaa aap un-GRAY-zee BOL-tay hain",
+          "note": "To a woman: بولتی ہیں (BOL-tee hain)."
+        }
+      }
+    },
+    "2": {
+      "title": "Everyday vocabulary and sentence building",
+      "vocabulary": [],
+      "sentence_building": [],
+      "note": "No verified Tier 2 content is available yet. Only Tier 1 is shipped."
+    },
+    "3": {
+      "title": "Grammar and conversation practice",
+      "grammar": [],
+      "conversation": [],
+      "note": "No verified Tier 3 content is available yet. Only Tier 1 is shipped."
+    },
+    "4": {
+      "title": "Fluency practice",
+      "dialogues": [],
+      "listening": [],
+      "free_form": [],
+      "note": "No verified Tier 4 content is available yet. Only Tier 1 is shipped."
+    }
+  }
+}

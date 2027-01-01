@@ -5,6 +5,9 @@
   const badge = document.getElementById("offgrid-badge");
   const actions = badge && badge.querySelector(".offgrid-actions");
   if (!badge || !actions) return;
+  const I18N = window.OffGridI18n;
+  const tr = (value) => (I18N ? I18N.t(value) : value);
+  const isEs = () => Boolean(I18N && I18N.lang() === "es");
 
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const speechSupported = Boolean(SpeechRecognition);
@@ -24,8 +27,8 @@
   const button = document.createElement("button");
   button.id = "offgrid-voice-toggle";
   button.type = "button";
-  button.textContent = "Voice";
-  button.title = "Voice chat: say “Hey OffGrid”";
+  button.textContent = tr("Voice");
+  button.title = tr("Voice chat: say “Hey OffGrid”");
   button.setAttribute("aria-controls", "offgrid-voice");
   button.setAttribute("aria-expanded", "false");
   button.setAttribute("aria-pressed", "false");
@@ -35,31 +38,55 @@
   const panel = document.createElement("div");
   panel.id = "offgrid-voice";
   panel.hidden = true;
-  panel.innerHTML =
-    '<div class="offgrid-voice-head"><strong>Voice chat</strong>' +
-    '<span id="offgrid-voice-status" role="status" aria-live="polite">off</span></div>' +
-    '<p class="offgrid-voice-lede">Tap <b>Local wake</b> for the phone model and say ' +
-    '<b>“Hey OffGrid”</b>. Or tap <b>Start listening</b> for Chrome speech with ' +
-    '<b>“Hey OffGrid”</b> or <b>“Hey Studio”</b>. The reply is read aloud.</p>' +
-    '<div class="offgrid-voice-actions">' +
-    '<button id="offgrid-voice-start" type="button">Start listening</button>' +
-    '<button id="offgrid-voice-stop" type="button" hidden>Stop</button>' +
-    '<button id="offgrid-voice-local" type="button" disabled>Local talk</button>' +
-    '<button id="offgrid-voice-wake" type="button" aria-pressed="false" disabled>Local wake</button>' +
-    "</div>" +
-    '<label class="offgrid-voice-check"><input id="offgrid-voice-speak" type="checkbox" checked> Speak replies</label>' +
-    '<p id="offgrid-voice-note" class="offgrid-voice-note">Voice uses this browser\'s speech service. ' +
-    "It may need a network connection. Text chat stays available.</p>" +
-    '<p id="offgrid-voice-local-note" class="offgrid-voice-note">Local talk sends one recorded message ' +
-    "to the Termux voice helper on this phone. Start it with " +
-    "<code>sh scripts/termux_voice.sh</code>. Local wake hears “Hey OffGrid” on the phone; " +
-    "Chrome speech stays the fallback.</p>" +
-    '<p id="offgrid-voice-tts-note" class="offgrid-voice-note">Local reply speech uses the phone\'s ' +
-    "speech model when the helper is ready. Browser speech stays the fallback.</p>" +
-    '<p id="offgrid-voice-wake-note" class="offgrid-voice-note">Local wake needs the small keyword model. ' +
-    "After it hears the wake word, speak your message and tap <b>Stop and send</b>.</p>" +
-    '<p id="offgrid-voice-error" class="offgrid-voice-error" role="alert" hidden></p>';
+  panel.innerHTML = isEs()
+    ? '<div class="offgrid-voice-head"><strong>Chat de voz</strong>' +
+      '<span id="offgrid-voice-status" role="status" aria-live="polite">apagado</span></div>' +
+      '<p class="offgrid-voice-lede">Toque <b>Activación local</b> para el modelo del teléfono y diga ' +
+      '<b>«Hey OffGrid»</b>. O toque <b>Empezar a escuchar</b> para la voz de Chrome con ' +
+      '<b>«Hey OffGrid»</b> o <b>«Hey Studio»</b>. La respuesta se lee en voz alta.</p>' +
+      '<div class="offgrid-voice-actions">' +
+      '<button id="offgrid-voice-start" type="button">Empezar a escuchar</button>' +
+      '<button id="offgrid-voice-stop" type="button" hidden>Detener</button>' +
+      '<button id="offgrid-voice-local" type="button" disabled>Habla local</button>' +
+      '<button id="offgrid-voice-wake" type="button" aria-pressed="false" disabled>Activación local</button>' +
+      "</div>" +
+      '<label class="offgrid-voice-check"><input id="offgrid-voice-speak" type="checkbox" checked> Leer respuestas en voz alta</label>' +
+      '<p id="offgrid-voice-note" class="offgrid-voice-note">La voz usa el servicio de voz de este navegador. ' +
+      "Puede necesitar conexión de red. El chat de texto sigue disponible.</p>" +
+      '<p id="offgrid-voice-local-note" class="offgrid-voice-note">Habla local envía un mensaje grabado ' +
+      "al ayudante de voz de Termux en este teléfono. Inícielo con " +
+      "<code>sh scripts/termux_voice.sh</code>. La activación local oye «Hey OffGrid» en el teléfono; " +
+      "la voz de Chrome queda como alternativa.</p>" +
+      '<p id="offgrid-voice-tts-note" class="offgrid-voice-note">La voz de respuesta local usa el modelo de voz ' +
+      "del teléfono cuando el ayudante está listo. La voz del navegador queda como alternativa.</p>" +
+      '<p id="offgrid-voice-wake-note" class="offgrid-voice-note">La activación local necesita el modelo pequeño de palabras clave. ' +
+      "Después de oír la palabra de activación, diga su mensaje y pulse <b>Detener y enviar</b>.</p>" +
+      '<p id="offgrid-voice-error" class="offgrid-voice-error" role="alert" hidden></p>'
+    : '<div class="offgrid-voice-head"><strong>Voice chat</strong>' +
+      '<span id="offgrid-voice-status" role="status" aria-live="polite">off</span></div>' +
+      '<p class="offgrid-voice-lede">Tap <b>Local wake</b> for the phone model and say ' +
+      '<b>“Hey OffGrid”</b>. Or tap <b>Start listening</b> for Chrome speech with ' +
+      '<b>“Hey OffGrid”</b> or <b>“Hey Studio”</b>. The reply is read aloud.</p>' +
+      '<div class="offgrid-voice-actions">' +
+      '<button id="offgrid-voice-start" type="button">Start listening</button>' +
+      '<button id="offgrid-voice-stop" type="button" hidden>Stop</button>' +
+      '<button id="offgrid-voice-local" type="button" disabled>Local talk</button>' +
+      '<button id="offgrid-voice-wake" type="button" aria-pressed="false" disabled>Local wake</button>' +
+      "</div>" +
+      '<label class="offgrid-voice-check"><input id="offgrid-voice-speak" type="checkbox" checked> Speak replies</label>' +
+      '<p id="offgrid-voice-note" class="offgrid-voice-note">Voice uses this browser\'s speech service. ' +
+      "It may need a network connection. Text chat stays available.</p>" +
+      '<p id="offgrid-voice-local-note" class="offgrid-voice-note">Local talk sends one recorded message ' +
+      "to the Termux voice helper on this phone. Start it with " +
+      "<code>sh scripts/termux_voice.sh</code>. Local wake hears “Hey OffGrid” on the phone; " +
+      "Chrome speech stays the fallback.</p>" +
+      '<p id="offgrid-voice-tts-note" class="offgrid-voice-note">Local reply speech uses the phone\'s ' +
+      "speech model when the helper is ready. Browser speech stays the fallback.</p>" +
+      '<p id="offgrid-voice-wake-note" class="offgrid-voice-note">Local wake needs the small keyword model. ' +
+      "After it hears the wake word, speak your message and tap <b>Stop and send</b>.</p>" +
+      '<p id="offgrid-voice-error" class="offgrid-voice-error" role="alert" hidden></p>';
   badge.appendChild(panel);
+  if (I18N && isEs()) I18N.observe(panel);
 
   const status = document.getElementById("offgrid-voice-status");
   const startButton = document.getElementById("offgrid-voice-start");
@@ -118,7 +145,8 @@
   let wakeSending = false;
 
   const setStatus = (value) => {
-    if (status && status.textContent !== value) status.textContent = value;
+    const label = tr(value);
+    if (status && status.textContent !== label) status.textContent = label;
   };
 
   const showError = (message) => {
@@ -367,7 +395,7 @@
     awaitingCommand = false;
     const composer = findComposer();
     if (!composer) {
-      showError("I could not find the chat box. Open the chat and try again.");
+      showError(tr("I could not find the chat box. Open the chat and try again."));
       scheduleRestart();
       return;
     }
@@ -380,7 +408,7 @@
     window.setTimeout(() => {
       if (!active) return;
       if (!submitComposer(composer)) {
-        showError("I could not send that. Tap the send button, or type it in the chat.");
+        showError(tr("I could not send that. Tap the send button, or type it in the chat."));
         resumeAfterResponse();
         return;
       }
@@ -388,7 +416,7 @@
       window.clearTimeout(responseTimer);
       responseTimer = window.setTimeout(() => {
         if (active && paused) {
-          showError("The reply is taking a while. Listening again.");
+          showError(tr("The reply is taking a while. Listening again."));
           resumeAfterResponse();
         }
       }, 180000);
@@ -613,7 +641,7 @@
         return;
       }
       stopVoice();
-      showError("Voice could not start. Check the microphone permission and try again.");
+      showError(tr("Voice could not start. Check the microphone permission and try again."));
       setStatus("mic off");
     }
   }
@@ -847,7 +875,7 @@
         if (!wakeActive) return;
         if (payload.keyword) {
           stopLocalWake(true);
-          setStatus("Wake word heard: " + payload.keyword);
+          setStatus(tr("Wake word heard:") + " " + payload.keyword);
           startLocalTalk();
           return;
         }
@@ -921,7 +949,7 @@
     wakeQueue = [];
     wakeSending = false;
     if (!active) releaseScreen();
-    wakeButton.textContent = "Local wake";
+    wakeButton.textContent = tr("Local wake");
     wakeButton.setAttribute("aria-pressed", "false");
     wakeButton.disabled = !canLocalWake;
     if (!quiet) {
@@ -934,17 +962,17 @@
   async function startLocalWake() {
     if (wakeActive || wakeStarting) return;
     if (!canLocalWake) {
-      showError("Local wake needs microphone access and the Web Audio API.");
+      showError(tr("Local wake needs microphone access and the Web Audio API."));
       return;
     }
     if (localBusy()) {
-      showError("Stop the local recording before you start local wake.");
+      showError(tr("Stop the local recording before you start local wake."));
       return;
     }
     if (active) stopVoice();
     showError("");
     wakeButton.disabled = true;
-    wakeButton.textContent = "Starting…";
+    wakeButton.textContent = tr("Starting…");
     const token = ++wakeStartToken;
     wakeStarting = true;
     try {
@@ -1027,7 +1055,7 @@
       wakeQueue = [];
       wakeSending = false;
       holdScreen();
-      wakeButton.textContent = "Stop wake";
+      wakeButton.textContent = tr("Stop wake");
       wakeButton.setAttribute("aria-pressed", "true");
       wakeButton.disabled = false;
       setStatus("Listening locally for “Hey OffGrid”…");
@@ -1052,14 +1080,14 @@
     if (talk.stream) talk.stream.getTracks().forEach((track) => track.stop());
     talk.stream = null;
     talk.recorder = null;
-    localButton.textContent = "Local talk";
+    localButton.textContent = tr("Local talk");
     localButton.disabled = !active || paused;
     localButton.setAttribute("aria-pressed", "false");
     const chunks = talk.chunks;
     talk.chunks = [];
     if (!talk.session) localTalk = null;
     if (!chunks.length) {
-      showError("Local talk recorded no audio. Tap Local talk and speak, then tap Stop and send.");
+      showError(tr("Local talk recorded no audio. Tap Local talk and speak, then tap Stop and send."));
       resumeAfterResponse();
       return;
     }
@@ -1115,7 +1143,7 @@
     if (wakeActive || wakeStarting) stopLocalWake(true);
     if (active && (paused || speaking || awaitingCommand)) return;
     if (!canLocalTalk) {
-      showError("Local talk needs microphone access and a browser with MediaRecorder.");
+      showError(tr("Local talk needs microphone access and a browser with MediaRecorder."));
       return;
     }
     showError("");
@@ -1127,10 +1155,10 @@
       awaitingCommand = false;
       speechToken += 1;
       startButton.disabled = true;
-      startButton.textContent = "Local talk only";
+      startButton.textContent = tr("Local talk only");
       stopButton.removeAttribute("hidden");
       button.setAttribute("aria-pressed", "true");
-      button.title = "Local talk is on";
+      button.title = tr("Local talk is on");
       setStatus("Local talk ready");
       holdScreen();
     } else if (!localSession()) {
@@ -1178,7 +1206,7 @@
       finishLocalTalk();
     };
     talk.recorder.start();
-    localButton.textContent = "Stop and send";
+    localButton.textContent = tr("Stop and send");
     localButton.setAttribute("aria-pressed", "true");
     localButton.disabled = false;
     startButton.disabled = true;
@@ -1189,7 +1217,7 @@
     if (active || localBusy()) return;
     if (wakeActive || wakeStarting) stopLocalWake(true);
     if (!speechSupported) {
-      showError("This browser does not offer speech recognition. Use the text chat, or open Studio in Chrome on Android with a speech service.");
+      showError(tr("This browser does not offer speech recognition. Use the text chat, or open Studio in Chrome on Android with a speech service."));
       setStatus("unavailable");
       return;
     }
@@ -1200,17 +1228,17 @@
     awaitingCommand = false;
     speechToken += 1;
     startButton.disabled = true;
-    startButton.textContent = "Listening…";
+    startButton.textContent = tr("Listening…");
     localButton.disabled = !canLocalTalk;
     stopButton.removeAttribute("hidden");
     button.setAttribute("aria-pressed", "true");
-    button.title = "Voice chat is on";
+    button.title = tr("Voice chat is on");
     setStatus("starting");
     holdScreen();
     if (!recognition) recognition = createRecognition();
     if (!recognition) {
       stopVoice();
-      showError("Voice could not start. Check the microphone permission and try again.");
+      showError(tr("Voice could not start. Check the microphone permission and try again."));
       setStatus("mic off");
       return;
     }
@@ -1244,16 +1272,16 @@
       }
       if (talk.stream) talk.stream.getTracks().forEach((track) => track.stop());
     }
-    localButton.textContent = "Local talk";
+    localButton.textContent = tr("Local talk");
     localButton.setAttribute("aria-pressed", "false");
     localButton.disabled = !canLocalTalk;
     stopLocalAudio();
     if (synthSupported) window.speechSynthesis.cancel();
     releaseScreen();
     button.setAttribute("aria-pressed", "false");
-    button.title = "Voice chat: say “Hey OffGrid”";
+    button.title = tr("Voice chat: say “Hey OffGrid”");
     startButton.disabled = !speechSupported;
-    startButton.textContent = "Start listening";
+    startButton.textContent = tr("Start listening");
     stopButton.setAttribute("hidden", "");
     setStatus("off");
     showError("");

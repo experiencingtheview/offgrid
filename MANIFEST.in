@@ -9,6 +9,7 @@ include OffGrid.bat
 include CHANGELOG.md
 include CONTRIBUTING.md
 include SECURITY.md
+recursive-include language-packs *.json
 recursive-include docs *.md
 recursive-include launch *
 recursive-include scripts *.py *.ps1 *.bat *.sh *.vbs

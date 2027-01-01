@@ -20,6 +20,7 @@ from .http_servers import OffGridHTTPServer
 from .security_center import redact_secrets
 
 WEB_DIR = Path(__file__).resolve().parent / "web" / "control"
+WEB_ASSETS_DIR = (Path(__file__).resolve().parent / "web" / "assets").resolve()
 MAX_BODY = 1_000_000
 MAX_PROMPT_CHARS = 8_000
 MAX_MESSAGES = 30
@@ -39,6 +40,7 @@ WEB_CONTENT_TYPES = {
     ".json": "application/json; charset=utf-8",
     ".svg": "image/svg+xml",
     ".png": "image/png",
+    ".webp": "image/webp",
     ".ico": "image/x-icon",
 }
 API_PREFIX = "/api/"
@@ -298,19 +300,31 @@ class _ControlHandler(BaseHTTPRequestHandler):
             return
         if raw in ("/", "/index.html"):
             relative = "index.html"
+            base = WEB_DIR
+        elif raw.startswith("/assets/"):
+            # Shared character art and other canonical assets live in
+            # offgrid/web/assets and are served read-only to the Command Center.
+            relative = raw[len("/assets/"):]
+            parts = relative.split("/")
+            if not relative or any(part in ("", ".", "..") or part.startswith(".") for part in parts):
+                self._send_error(404, "not found")
+                return
+            base = WEB_ASSETS_DIR
         else:
             relative = raw.lstrip("/")
             parts = relative.split("/")
             if not relative or any(part in ("", ".", "..") or part.startswith(".") for part in parts):
                 self._send_error(404, "not found")
                 return
+            base = WEB_DIR
         suffix = Path(relative).suffix.lower()
         if suffix not in WEB_CONTENT_TYPES:
             self._send_error(404, "not found")
             return
         try:
-            candidate = (WEB_DIR / relative).resolve()
-            candidate.relative_to(WEB_DIR.resolve())
+            base_resolved = base.resolve()
+            candidate = (base_resolved / relative).resolve()
+            candidate.relative_to(base_resolved)
         except (OSError, ValueError, RuntimeError):
             self._send_error(404, "not found")
             return
@@ -525,6 +539,7 @@ __all__ = [
     "API_PREFIX",
     "ControlCenterServer",
     "MAX_BODY",
+    "WEB_ASSETS_DIR",
     "WEB_CONTENT_TYPES",
     "WEB_DIR",
     "make_server",

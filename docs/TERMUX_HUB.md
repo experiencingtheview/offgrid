@@ -854,6 +854,23 @@ For the short version:
   speech-model download. The wake-model flag fetches the small English keyword
   spotter; `--tts-model` fetches the checked local reply voice. Use `--status`
   and `--stop` to check or stop it, and `--check-tts` to check reply speech.
+- Optional Spanish reply voice: `sh scripts/termux_voice_setup.sh --install
+  --tts-model-es` installs the pinned Spanish (Spain) Piper voice (about 21 MB)
+  into `~/.offgrid/voice/tts-es`; check it with `--check-tts-es`. The helper
+  `/tts` endpoint accepts `{"text": "...", "lang": "es"}`. The Spanish voice
+  is optional and has not been verified on phone hardware yet.
+- Offline translation: Studio's **Translate** panel uses the local model and
+  shows when a language is not verified on the device. Studio, Phone Home, AR
+  Field, the Field page and Command Center core navigation have an offline
+  **English / Español** selector; the Field page has full Spanish labels,
+  cards, checklists and phrasebook. The unverified items are marked in the
+  API `roadmap` list (`es-model-phone-proof`, `es-phone-voice`,
+  `voice-to-voice-phone`, `ui-spanish-remaining`). `offgrid translate
+  phrasebook --verify` runs 231 checks over all 33 phrases, and proofs record
+  p50, p95 and maximum latency against the 8.0 second budget. See
+  [TRANSLATION.md](TRANSLATION.md) for proof rules and phone checks. The local
+  voice helper's `/transcribe` and `/tts` endpoints support the voice-to-voice
+  chain when the helper is running. No cloud, account or telemetry is used.
 - `OFFGRID_HUB_LOCAL_ONLY=1 sh scripts/termux_hub.sh` binds Studio to
   `127.0.0.1` and skips the LAN address.
 - `python3 scripts/termux_bench.py` measures memory, battery, process RSS and

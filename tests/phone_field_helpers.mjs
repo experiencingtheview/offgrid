@@ -122,6 +122,7 @@ export function createPhoneFieldPage({
   };
   const document = {
     body: new Element("body"),
+    documentElement: { lang: "en" },
     hidden: false,
     getElementById: byId,
     createElement: (tag) => new Element(tag),
@@ -136,7 +137,7 @@ export function createPhoneFieldPage({
       storage.delete(key);
     },
   };
-  const navigator = { standalone: false };
+  const navigator = { standalone: false, language: "en" };
   const window = {
     localStorage,
     navigator,

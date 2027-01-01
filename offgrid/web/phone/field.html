@@ -18,13 +18,13 @@
 </head>
 <body>
   <header class="field-top">
-    <a class="field-back" href="../" aria-label="Back to OffGrid Home">‹</a>
+    <a id="field-back" class="field-back" href="../" aria-label="Back to OffGrid Home">‹</a>
     <div class="field-title">
-      <strong>OffGrid Field</strong>
+      <strong id="field-title">OffGrid Field</strong>
       <small id="field-connection">Local emergency help</small>
     </div>
     <div class="field-top-actions">
-      <a class="field-nav" href="../ar/">AR</a>
+      <a id="field-nav-ar" class="field-nav" href="../ar/">AR</a>
       <button id="field-install" class="field-nav" type="button" hidden>Install</button>
       <button id="field-refresh" class="field-nav" type="button">Refresh</button>
     </div>
@@ -33,14 +33,14 @@
   <main class="field-page">
     <section id="field-install-card" class="field-card install-card" hidden>
       <div>
-        <strong>Keep this on your Home Screen</strong>
+        <strong id="field-install-title">Keep this on your Home Screen</strong>
         <p id="field-install-copy" class="field-muted">Install needs HTTPS or localhost. On an open LAN HTTP link, use Add to Home Screen instead.</p>
       </div>
     </section>
 
     <section id="field-update" class="field-card update-card" hidden>
       <div>
-        <strong>New Field version ready</strong>
+        <strong id="field-update-title">New Field version ready</strong>
         <p id="field-update-copy" class="field-muted">A newer Offline Field version is available. Refresh to update.</p>
       </div>
       <button id="field-update-refresh" class="primary" type="button">Refresh to update</button>
@@ -50,10 +50,17 @@
     <p id="field-notice" class="field-muted" role="status" aria-live="polite"></p>
     <p id="field-pair-status" class="field-pair-status" role="status" aria-live="polite"></p>
 
-    <section class="field-toolbar" aria-label="Reading options">
+    <section id="field-toolbar" class="field-toolbar" aria-label="Reading options">
       <label class="field-check" for="field-large-text">
         <input id="field-large-text" type="checkbox">
-        <span>Large text</span>
+        <span id="field-large-text-label">Large text</span>
+      </label>
+      <label class="field-check" for="field-language">
+        <span id="field-language-label">Language</span>
+        <select id="field-language">
+          <option value="en">English</option>
+          <option value="es">Español</option>
+        </select>
       </label>
       <div class="field-toolbar-actions">
         <button id="field-test" class="field-test" type="button">Test pairing</button>
@@ -77,7 +84,7 @@
       <p id="field-speech-note" class="field-muted small" role="status" aria-live="polite"></p>
     </section>
 
-    <p class="field-privacy">Served by OffGrid on your own network. Cards work as text without speech. No account, cloud service or telemetry.</p>
+    <p id="field-privacy" class="field-privacy">Served by OffGrid on your own network. Cards work as text without speech. No account, cloud service or telemetry.</p>
   </main>
 
   <script src="./field.js" defer></script>

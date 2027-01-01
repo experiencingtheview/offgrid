@@ -71,3 +71,25 @@ class WheelMetadataTests(unittest.TestCase):
             "wheel contains deprecated license classifiers: "
             + ", ".join(deprecated),
         )
+
+    def test_wheel_includes_canonical_character_assets(self) -> None:
+        with zipfile.ZipFile(self.wheel) as archive:
+            names = archive.namelist()
+        scout = [
+            name
+            for name in names
+            if name.startswith("offgrid/web/assets/characters/scout/") and name.endswith(".webp")
+        ]
+        pete = [
+            name
+            for name in names
+            if name.startswith("offgrid/web/assets/characters/pete/") and name.endswith(".webp")
+        ]
+        self.assertEqual(len(scout), 28)
+        self.assertEqual(len(pete), 3)
+        self.assertIn(
+            "offgrid/web/assets/characters/scout/scout-master-fixed-eyes.webp", names
+        )
+        self.assertIn(
+            "offgrid/web/assets/characters/pete/pistol-pete-and-scout.webp", names
+        )

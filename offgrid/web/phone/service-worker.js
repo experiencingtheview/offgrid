@@ -6,6 +6,7 @@ const ASSETS = [
   "/phone/",
   "/phone/phone.css",
   "/phone/phone.js",
+  "/phone/i18n.js",
   "/phone/manifest.webmanifest",
   "/phone/field/",
   "/phone/field/field.html",

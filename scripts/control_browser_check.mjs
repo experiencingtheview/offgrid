@@ -732,6 +732,415 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
       "the " + view + " view to open",
       timeoutMs
     );
+    if (view === "learn") {
+      await waitFor(
+        cdp,
+        "document.querySelectorAll('#language-pack-list .language-pack-row').length === 18 && document.querySelectorAll('#language-select option').length === 0 && !!document.getElementById('language-empty') && !document.getElementById('language-empty').hidden",
+        "the Language lab overview and language pack list to load on the Learn view",
+        timeoutMs
+      );
+      const scoutIdle = await evaluate(
+        cdp,
+        `(async () => {
+          const waitUntil = async (test, label) => {
+            const deadline = Date.now() + 20000;
+            while (Date.now() < deadline) {
+              if (test()) return true;
+              await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            return label;
+          };
+          const image = document.getElementById('language-scout');
+          if (!image) return { ok: false, step: 'missing node' };
+          const loaded = await waitUntil(() => image.complete && image.naturalWidth > 0 && image.getAttribute('src') === './assets/characters/scout/scout-master-fixed-eyes.webp', 'scout idle image');
+          if (loaded !== true) {
+            const fallback = await waitUntil(() => image.complete && image.naturalWidth > 0 && image.getAttribute('src') === './assets/characters/scout/scout-teacher.webp', 'scout idle image fallback');
+            if (fallback === true) return { ok: true, src: image.getAttribute('src'), width: image.naturalWidth, height: image.naturalHeight, mood: image.dataset.mood || '' };
+          }
+          if (loaded !== true) return { ok: false, step: 'idle load', detail: loaded, src: image.getAttribute('src') };
+          return { ok: true, src: image.getAttribute('src'), width: image.naturalWidth, height: image.naturalHeight, mood: image.dataset.mood || '' };
+        })()`
+      );
+      if (!scoutIdle || scoutIdle.ok !== true || scoutIdle.width < 64 || scoutIdle.height < 64) {
+        throw new Error("the Language lab Scout image did not load: " + JSON.stringify(scoutIdle || {}));
+      }
+      const packPicker = await evaluate(
+        cdp,
+        `(async () => {
+          const list = document.getElementById('language-pack-list');
+          const select = document.getElementById('language-select');
+          if (!list || !select) return { ok: false, step: 'missing nodes' };
+          const waitUntil = async (test, label) => {
+            const deadline = Date.now() + 20000;
+            while (Date.now() < deadline) {
+              if (test()) return true;
+              await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            return label;
+          };
+          const findRow = (prefix) => Array.from(list.querySelectorAll('.language-pack-row')).find((row) => {
+            const strong = row.querySelector('strong');
+            return strong && new RegExp('^' + prefix).test(strong.textContent || '');
+          });
+          const frRow = findRow('French');
+          if (!frRow) return { ok: false, step: 'pack rows' };
+          const detail = String((frRow.querySelector('.item-detail') || {}).textContent || '');
+          const sizeOk = /about \\d+ (KB|MB)|\\d+ bytes/.test(detail);
+          const tierOk = detail.includes('Tier 1 only');
+          const codes = Array.from(list.querySelectorAll('button[data-pack-code]')).map((button) => button.getAttribute('data-pack-code') || '');
+          if (codes.length !== 18) return { ok: false, step: 'pack codes', count: codes.length };
+          const response = await fetch('/api/language-packs', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ selected: codes })
+          });
+          if (!response.ok) return { ok: false, step: 'install all', status: response.status };
+          const refresh = document.getElementById('language-refresh');
+          if (!refresh) return { ok: false, step: 'refresh missing' };
+          refresh.click();
+          const installed = await waitUntil(() => select.options.length === 18 && list.querySelectorAll('.language-pack-row').length === 18 && findRow('French') && findRow('French').querySelector('button[data-pack-action="remove"]'), 'install refresh');
+          if (installed !== true) return { ok: false, step: 'install wait', detail: installed };
+          const frRemove = findRow('French').querySelector('button[data-pack-action="remove"]');
+          if (!frRemove) return { ok: false, step: 'remove button missing' };
+          frRemove.click();
+          const removed = await waitUntil(() => select.options.length === 17 && findRow('French') && findRow('French').querySelector('button[data-pack-action="add"]'), 'remove refresh');
+          if (removed !== true) return { ok: false, step: 'remove wait', detail: removed };
+          const frAdd = findRow('French').querySelector('button[data-pack-action="add"]');
+          if (!frAdd) return { ok: false, step: 'add button missing' };
+          frAdd.click();
+          const restored = await waitUntil(() => select.options.length === 18 && findRow('French') && findRow('French').querySelector('button[data-pack-action="remove"]'), 'restore refresh');
+          if (restored !== true) return { ok: false, step: 'restore wait', detail: restored };
+          const lifeReady = await waitUntil(() => {
+            const life = document.getElementById('language-start-life');
+            const scenarioCounts = document.getElementById('language-scenario-counts');
+            return Boolean(life && !life.disabled && scenarioCounts && scenarioCounts.textContent && document.querySelectorAll('#language-scenarios .language-scenario-card').length >= 1 && document.querySelectorAll('#language-tiers .language-tier-row').length === 4 && document.querySelectorAll('#language-honesty-flags .language-honesty-flag').length === 3 && document.getElementById('language-base') && document.getElementById('language-base').options.length === 18);
+          }, 'life first and scenario sections');
+          if (lifeReady !== true) return { ok: false, step: 'life first wait', detail: lifeReady };
+          return { ok: true, sizeOk, tierOk, rows: list.querySelectorAll('.language-pack-row').length, options: select.options.length };
+        })()`
+      );
+      if (!packPicker || packPicker.ok !== true || packPicker.sizeOk !== true || packPicker.tierOk !== true) {
+        throw new Error("the Language lab language pack picker failed: " + JSON.stringify(packPicker || {}));
+      }
+      await waitFor(
+        cdp,
+        "document.querySelectorAll('#language-groups > *').length === 4 && document.querySelectorAll('#language-mastery > *').length === 33 && document.querySelectorAll('#language-select option').length === 18",
+        "the Language lab overview to load on the Learn view",
+        timeoutMs
+      );
+      const languageSwitch = await evaluate(
+        cdp,
+        `(async () => {
+          const select = document.getElementById('language-select');
+          const mastery = document.getElementById('language-mastery');
+          const groups = document.getElementById('language-groups');
+          if (!select || !mastery || !groups) return { ok: false, step: 'missing nodes' };
+          const waitUntil = async (test, label) => {
+            const deadline = Date.now() + 20000;
+            while (Date.now() < deadline) {
+              if (test()) return true;
+              await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            return label;
+          };
+          const rowDir = () => {
+            const strong = mastery.querySelector(':scope > * strong');
+            return strong ? { dir: strong.getAttribute('dir') || '', lang: strong.getAttribute('lang') || '' } : { dir: '', lang: '' };
+          };
+          select.value = 'ar';
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+          const arabic = await waitUntil(() => mastery.children.length === 12 && groups.children.length === 4 && rowDir().dir === 'rtl' && rowDir().lang === 'ar', 'arabic load');
+          if (arabic !== true) return { ok: false, step: 'arabic', detail: arabic };
+          const arabicInfo = { rows: mastery.children.length, option: select.value, ...rowDir() };
+          select.value = 'ur';
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+          const urdu = await waitUntil(() => select.value === 'ur' && mastery.children.length === 12 && groups.children.length === 4 && rowDir().dir === 'rtl' && rowDir().lang === 'ur', 'urdu load');
+          if (urdu !== true) return { ok: false, step: 'urdu', detail: urdu };
+          const urduInfo = { rows: mastery.children.length, option: select.value, ...rowDir() };
+          select.value = 'es';
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+          const spanish = await waitUntil(() => select.value === 'es' && mastery.children.length === 33 && rowDir().dir === 'ltr' && rowDir().lang === 'es', 'spanish return');
+          if (spanish !== true) return { ok: false, step: 'spanish', detail: spanish };
+          return { ok: true, arabicInfo, urduInfo, spanishRows: mastery.children.length };
+        })()`
+      );
+      if (!languageSwitch || languageSwitch.ok !== true) {
+        throw new Error("the Language lab course switch failed: " + JSON.stringify(languageSwitch || {}));
+      }
+      if (
+        languageSwitch.arabicInfo.dir !== "rtl" || languageSwitch.arabicInfo.lang !== "ar" ||
+        languageSwitch.urduInfo.dir !== "rtl" || languageSwitch.urduInfo.lang !== "ur"
+      ) {
+        throw new Error("the Language lab RTL attributes are wrong: " + JSON.stringify(languageSwitch));
+      }
+      const arabicLesson = await evaluate(
+        cdp,
+        `(async () => {
+          const select = document.getElementById('language-select');
+          const mastery = document.getElementById('language-mastery');
+          const waitUntil = async (test, label) => {
+            const deadline = Date.now() + 20000;
+            while (Date.now() < deadline) {
+              if (test()) return true;
+              await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            return label;
+          };
+          const attrs = (id) => {
+            const node = document.getElementById(id);
+            return { dir: node ? (node.getAttribute('dir') || '') : '', lang: node ? (node.getAttribute('lang') || '') : '' };
+          };
+          select.value = 'ar';
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+          const loaded = await waitUntil(() => {
+            const strong = mastery.querySelector(':scope > * strong');
+            return select.value === 'ar' && mastery.children.length === 12 && strong && strong.getAttribute('dir') === 'rtl' && strong.getAttribute('lang') === 'ar';
+          }, 'arabic reload');
+          if (loaded !== true) return { ok: false, step: 'select', detail: loaded };
+          const start = document.getElementById('language-start-daily');
+          if (!start || start.disabled) return { ok: false, step: 'start button' };
+          start.click();
+          const started = await waitUntil(() => {
+            const panel = document.getElementById('language-lesson');
+            const source = attrs('language-source');
+            const reveal = attrs('language-reveal-text');
+            const input = attrs('language-write-input');
+            const options = document.querySelectorAll('#language-options .language-option');
+            const scout = document.getElementById('language-scout');
+            return Boolean(panel && !panel.hidden && source.dir === 'rtl' && source.lang === 'ar' && reveal.dir === 'rtl' && reveal.lang === 'ar' && input.dir === 'rtl' && input.lang === 'ar' && options.length >= 2 && scout && scout.getAttribute('src') === './assets/characters/scout/scout-teacher.webp' && scout.dataset.mood === 'teaching' && scout.complete && scout.naturalWidth > 0);
+          }, 'arabic lesson');
+          if (started !== true) return { ok: false, step: 'lesson', detail: started };
+          const options = Array.from(document.querySelectorAll('#language-options .language-option'));
+          const scout = document.getElementById('language-scout');
+          return {
+            ok: true,
+            source: attrs('language-source'),
+            reveal: attrs('language-reveal-text'),
+            input: attrs('language-write-input'),
+            prompt: attrs('language-prompt'),
+            optionDirs: options.map((button) => (button.getAttribute('dir') || '') + '/' + (button.getAttribute('lang') || '')),
+            scout: { src: scout.getAttribute('src'), mood: scout.dataset.mood || '', width: scout.naturalWidth, height: scout.naturalHeight },
+          };
+        })()`
+      );
+      if (!arabicLesson || arabicLesson.ok !== true) {
+        throw new Error("the Arabic lesson drill did not render: " + JSON.stringify(arabicLesson || {}));
+      }
+      if (
+        arabicLesson.source.dir !== "rtl" || arabicLesson.reveal.dir !== "rtl" || arabicLesson.input.dir !== "rtl" ||
+        arabicLesson.prompt.dir === "rtl" || arabicLesson.optionDirs.some((item) => item === "rtl/ar")
+      ) {
+        throw new Error("the Arabic lesson drill attributes are wrong: " + JSON.stringify(arabicLesson));
+      }
+      if (
+        !arabicLesson.scout ||
+        arabicLesson.scout.src !== "./assets/characters/scout/scout-teacher.webp" ||
+        arabicLesson.scout.mood !== "teaching" ||
+        arabicLesson.scout.width < 64 ||
+        arabicLesson.scout.height < 64
+      ) {
+        throw new Error("the Language lab Scout lesson image is wrong: " + JSON.stringify(arabicLesson.scout || {}));
+      }
+      await cdp.send("Page.reload", { ignoreCache: true });
+      await waitFor(
+        cdp,
+        "document.readyState === 'complete' && !!document.getElementById('app-shell') && !!document.getElementById('language-select') && document.getElementById('language-select').value === 'ar' && document.getElementById('language-select').options.length === 18 && document.querySelectorAll('#language-mastery > *').length === 12 && !!document.getElementById('language-lesson') && !document.getElementById('language-lesson').hidden && document.getElementById('language-source').getAttribute('dir') === 'rtl' && document.getElementById('language-source').getAttribute('lang') === 'ar' && !!document.getElementById('language-scout') && document.getElementById('language-scout').getAttribute('src') === './assets/characters/scout/scout-teacher.webp' && document.getElementById('language-scout').complete && document.getElementById('language-scout').naturalWidth > 0",
+        "the Language lab to resume the Arabic course after reload",
+        timeoutMs
+      );
+      const returnedToSpanish = await evaluate(
+        cdp,
+        `(() => {
+          const select = document.getElementById('language-select');
+          if (!select) return false;
+          select.value = 'es';
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        })()`
+      );
+      if (!returnedToSpanish) throw new Error("the Language lab selector was missing after reload");
+      await waitFor(
+        cdp,
+        "document.getElementById('language-select').value === 'es' && document.querySelectorAll('#language-mastery > *').length === 33 && !!document.getElementById('language-scout') && document.getElementById('language-scout').getAttribute('src') === './assets/characters/scout/scout-master-fixed-eyes.webp' && document.getElementById('language-scout').complete && document.getElementById('language-scout').naturalWidth > 0",
+        "the Language lab to return to Spanish after reload",
+        timeoutMs
+      );
+      const scoutStates = await evaluate(
+        cdp,
+        `(async () => {
+          const waitUntil = async (test, label, ms) => {
+            const deadline = Date.now() + (ms || 20000);
+            while (Date.now() < deadline) {
+              if (test()) return true;
+              await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            return label;
+          };
+          const image = () => document.getElementById('language-scout');
+          const imageOk = (mood, name) => {
+            const img = image();
+            return Boolean(img && img.getAttribute('src') === './assets/characters/scout/' + name && img.dataset.mood === mood && img.complete && img.naturalWidth > 0);
+          };
+          const setInput = (value) => {
+            const input = document.getElementById('language-write-input');
+            if (!input) return false;
+            input.value = value;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            return true;
+          };
+          const waitReady = () => waitUntil(() => {
+            const lesson = typeof state !== 'undefined' ? state.languageLesson : null;
+            const step = lesson && Array.isArray(lesson.steps) ? lesson.steps[Number(state.languageStep || 0)] : null;
+            const panel = document.getElementById('language-lesson');
+            const feedback = document.getElementById('language-feedback');
+            const next = document.getElementById('language-next');
+            return Boolean(step && panel && !panel.hidden && feedback && feedback.hidden && next && next.hidden && imageOk('teaching', 'scout-teacher.webp'));
+          }, 'next step ready');
+          const start = document.getElementById('language-start-daily');
+          if (!start || start.disabled) return { ok: false, step: 'start missing' };
+          start.click();
+          const started = await waitReady();
+          if (started !== true) return { ok: false, step: 'start', detail: started };
+          const observed = [];
+          let wrongSeen = false;
+          let correctSeen = false;
+          let completeSeen = false;
+          for (let guard = 0; guard < 10 && !completeSeen; guard += 1) {
+            const step = state.languageLesson.steps[Number(state.languageStep || 0)];
+            const skill = String(step.skill || 'reading').toLowerCase();
+            const answer = String(step.answer || '');
+            const pickOption = (wanted) => {
+              const buttons = Array.from(document.querySelectorAll('#language-options .language-option'));
+              const button = buttons.find((item) => (wanted ? (item.textContent || '').trim() === answer.trim() : (item.textContent || '').trim() !== answer.trim()));
+              if (!button) return false;
+              button.click();
+              return true;
+            };
+            if (!wrongSeen) {
+              let sent = false;
+              if (skill === 'writing') {
+                sent = setInput('zzzz-not-the-answer') && Boolean(document.getElementById('language-write-submit'));
+                if (sent) document.getElementById('language-write-submit').click();
+              } else if (skill === 'speaking') {
+                const button = document.getElementById('language-try-again');
+                sent = Boolean(button);
+                if (button) button.click();
+              } else {
+                sent = pickOption(false);
+              }
+              if (!sent) return { ok: false, step: 'wrong submit', skill };
+              const wrongReady = await waitUntil(() => {
+                const feedback = document.getElementById('language-feedback');
+                return Boolean(feedback && !feedback.hidden && feedback.classList.contains('bad') && imageOk('wrong', 'scout-expr-confused.webp'));
+              }, 'wrong feedback');
+              if (wrongReady !== true) return { ok: false, step: 'wrong state', detail: wrongReady, skill };
+              wrongSeen = true;
+              observed.push('wrong');
+            }
+            let sentCorrect = false;
+            if (skill === 'writing') {
+              sentCorrect = setInput(answer) && Boolean(document.getElementById('language-write-submit'));
+              if (sentCorrect) document.getElementById('language-write-submit').click();
+            } else if (skill === 'speaking') {
+              const button = document.getElementById('language-said');
+              sentCorrect = Boolean(button);
+              if (button) button.click();
+            } else {
+              sentCorrect = pickOption(true);
+            }
+            if (!sentCorrect) return { ok: false, step: 'correct submit', skill };
+            const correctReady = await waitUntil(() => {
+              const feedback = document.getElementById('language-feedback');
+              const next = document.getElementById('language-next');
+              return Boolean(feedback && !feedback.hidden && feedback.classList.contains('good') && next && !next.hidden && (imageOk('correct', 'scout-thumbs-up.webp') || imageOk('complete', 'scout-expr-celebrating.webp')));
+            }, 'correct feedback');
+            if (correctReady !== true) return { ok: false, step: 'correct state', detail: correctReady, skill };
+            const next = document.getElementById('language-next');
+            if (next.dataset.completed === '1') {
+              if (!imageOk('complete', 'scout-expr-celebrating.webp')) return { ok: false, step: 'complete image', mood: image().dataset.mood, src: image().getAttribute('src') };
+              next.click();
+              const finished = await waitUntil(() => {
+                const feedback = document.getElementById('language-feedback');
+                return Boolean(feedback && !feedback.hidden && feedback.classList.contains('good') && /Lesson complete/i.test(feedback.textContent || '') && imageOk('complete', 'scout-expr-celebrating.webp'));
+              }, 'lesson complete');
+              if (finished !== true) return { ok: false, step: 'finish', detail: finished };
+              completeSeen = true;
+              observed.push('complete');
+            } else {
+              if (!imageOk('correct', 'scout-thumbs-up.webp')) return { ok: false, step: 'correct image', mood: image().dataset.mood, src: image().getAttribute('src') };
+              correctSeen = true;
+              observed.push('correct');
+              next.click();
+              const nextReady = await waitReady();
+              if (nextReady !== true) return { ok: false, step: 'next step', detail: nextReady };
+            }
+          }
+          return { ok: Boolean(wrongSeen && correctSeen && completeSeen), wrong: wrongSeen, correct: correctSeen, complete: completeSeen, observed };
+        })()`
+      );
+      if (!scoutStates || scoutStates.ok !== true) {
+        throw new Error("the Language lab Scout answer states failed: " + JSON.stringify(scoutStates || {}));
+      }
+      const lifeAndScenario = await evaluate(
+        cdp,
+        `(async () => {
+          const waitUntil = async (test, label, ms) => {
+            const deadline = Date.now() + (ms || 20000);
+            while (Date.now() < deadline) {
+              if (test()) return true;
+              await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            return label;
+          };
+          const scout = () => document.getElementById('language-scout');
+          const life = document.getElementById('language-start-life');
+          if (!life || life.disabled) return { ok: false, step: 'life button' };
+          life.click();
+          const lifeOk = await waitUntil(() => {
+            const lesson = typeof state !== 'undefined' ? state.languageLesson : null;
+            const info = typeof state !== 'undefined' ? state.language : null;
+            const steps = lesson && Array.isArray(lesson.steps) ? lesson.steps : [];
+            const lifeIds = info && info.life_first && Array.isArray(info.life_first.phrase_ids) ? info.life_first.phrase_ids : [];
+            return Boolean(lesson && lesson.mode === 'life_first' && steps.length >= 1 && lifeIds.length && lifeIds.slice(0, 12).includes(steps[0].phrase_id) && scout() && scout().getAttribute('src') === './assets/characters/scout/scout-teacher.webp' && scout().dataset.mood === 'teaching');
+          }, 'life first lesson');
+          if (lifeOk !== true) return { ok: false, step: 'life lesson', detail: lifeOk };
+          const play = document.querySelector('#language-scenarios .language-scenario-play');
+          if (!play) return { ok: false, step: 'scenario button' };
+          play.click();
+          const scenarioOk = await waitUntil(() => {
+            const lesson = typeof state !== 'undefined' ? state.languageLesson : null;
+            const source = document.getElementById('language-source');
+            const options = Array.from(document.querySelectorAll('#language-options .language-option'));
+            return Boolean(lesson && lesson.mode === 'scenario' && lesson.scenario && lesson.steps && lesson.steps.length >= 1 && source && source.getAttribute('dir') === 'ltr' && source.getAttribute('lang') === 'en' && options.length >= 2 && options.every((button) => button.getAttribute('dir') === 'ltr' && button.getAttribute('lang') === 'es') && scout() && scout().getAttribute('src') === './assets/characters/scout/scout-costume-mechanic.webp' && scout().dataset.mood === 'teaching' && scout().complete && scout().naturalWidth > 0);
+          }, 'scenario role-play');
+          if (scenarioOk !== true) return { ok: false, step: 'scenario lesson', detail: scenarioOk };
+          const step = state.languageLesson.steps[0];
+          const answer = String(step.answer || '');
+          const button = Array.from(document.querySelectorAll('#language-options .language-option')).find((item) => (item.textContent || '').trim() === answer.trim());
+          if (!button) return { ok: false, step: 'scenario option' };
+          button.click();
+          const answered = await waitUntil(() => {
+            const feedback = document.getElementById('language-feedback');
+            return Boolean(feedback && !feedback.hidden && feedback.classList.contains('good') && scout() && scout().getAttribute('src') === './assets/characters/scout/scout-costume-mechanic.webp' && scout().dataset.costume === 'scout-costume-mechanic.webp');
+          }, 'scenario answer');
+          if (answered !== true) return { ok: false, step: 'scenario answer wait', detail: answered };
+          return { ok: true, lifeMode: 'life_first', scenarioMode: 'scenario', costume: scout().dataset.costume || '' };
+        })()`
+      );
+      if (!lifeAndScenario || lifeAndScenario.ok !== true) {
+        throw new Error("the Language lab Life First and scenario wiring failed: " + JSON.stringify(lifeAndScenario || {}));
+      }
+      const refocused = await evaluate(
+        cdp,
+        `(() => {
+          const select = document.getElementById('language-select');
+          if (!select || typeof select.focus !== 'function') return false;
+          select.focus();
+          return document.activeElement === select;
+        })()`
+      );
+      if (!refocused) throw new Error("the Language lab selector could not take focus after reload");
+    }
     await recordAccessibility("view " + view);
     const focusAfterView = await evaluate(
       cdp,
@@ -2515,6 +2924,32 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
       "visible controls without an accessible name (" + accessibilityIssues.length + "): " + sample.join("; ")
     );
   }
+  await evaluate(
+    cdp,
+    `(async () => {
+      const response = await fetch('/api/language-choice', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ language: 'es' }),
+      });
+      if (!response.ok) throw new Error('language choice POST failed: ' + response.status);
+      window.location.href = '/';
+      return true;
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "Boolean(window.OffGridI18n && window.OffGridI18n.lang() === 'es' && document.documentElement.lang === 'es' && /Espa\u00f1ol/.test(document.body.textContent || '') && document.querySelector('.sidebar'))",
+    "Command Center to follow the setup Spanish language choice",
+    15000
+  ).catch(async (error) => {
+    const state = await evaluate(
+      cdp,
+      "({ href: location.href, lang: window.OffGridI18n ? window.OffGridI18n.lang() : '', htmlLang: document.documentElement.lang, title: document.title })"
+    ).catch(() => null);
+    throw new Error(String(error.message || error) + " state=" + JSON.stringify(state));
+  });
   if (cdp.pageErrors.length) {
     throw new Error("page errors: " + cdp.pageErrors.join(" | "));
   }

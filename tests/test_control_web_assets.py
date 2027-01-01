@@ -695,5 +695,114 @@ class ChatHomeAndGameAssetTests(unittest.TestCase):
             self.assertIn(marker, self.index)
 
 
+class CharacterAssetTests(unittest.TestCase):
+    ASSETS = REPO_ROOT / "offgrid" / "web" / "assets" / "characters"
+    SCOUT = {
+        "scout-caricature-hero.webp",
+        "scout-caricature-laughing.webp",
+        "scout-caricature-rambo.webp",
+        "scout-costume-cowboy.webp",
+        "scout-costume-mechanic.webp",
+        "scout-costume-raincoat.webp",
+        "scout-costume-rambo.webp",
+        "scout-costume-teacher.webp",
+        "scout-costume-winter.webp",
+        "scout-expr-celebrating.webp",
+        "scout-expr-confused.webp",
+        "scout-expr-determined.webp",
+        "scout-expr-joy.webp",
+        "scout-expr-love.webp",
+        "scout-expr-proud.webp",
+        "scout-expr-sleepy.webp",
+        "scout-expr-surprised.webp",
+        "scout-master-fixed-eyes.webp",
+        "scout-pointing.webp",
+        "scout-rambo.webp",
+        "scout-sleeping.webp",
+        "scout-solar.webp",
+        "scout-teacher.webp",
+        "scout-thirsty.webp",
+        "scout-thumbs-up.webp",
+        "scout-water.webp",
+        "scout-waving.webp",
+        "scout-wrench.webp",
+    }
+    PETE = {
+        "pistol-pete-portrait.webp",
+        "pistol-pete-and-scout.webp",
+        "pistol-pete-laughing.webp",
+    }
+
+    @staticmethod
+    def _webp_dimensions(data: bytes):
+        kind = data[12:16]
+        if kind == b"VP8X":
+            return (
+                1 + int.from_bytes(data[24:27], "little"),
+                1 + int.from_bytes(data[27:30], "little"),
+            )
+        if kind == b"VP8 ":
+            return (
+                int.from_bytes(data[26:28], "little") & 0x3FFF,
+                int.from_bytes(data[28:30], "little") & 0x3FFF,
+            )
+        if kind == b"VP8L":
+            bits = int.from_bytes(data[21:25], "little")
+            return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+        raise AssertionError("unknown WebP chunk: %r" % (kind,))
+
+    def test_canonical_character_assets_are_complete_webp_and_bounded(self) -> None:
+        for folder, expected in (("scout", self.SCOUT), ("pete", self.PETE)):
+            directory = self.ASSETS / folder
+            self.assertTrue(directory.is_dir(), folder)
+            actual = {path.name for path in directory.glob("*.webp")}
+            self.assertEqual(actual, expected, folder)
+            for name in sorted(expected):
+                data = (directory / name).read_bytes()
+                self.assertEqual(data[:4], b"RIFF", name)
+                self.assertEqual(data[8:12], b"WEBP", name)
+                width, height = self._webp_dimensions(data)
+                self.assertGreater(width, 0, name)
+                self.assertGreater(height, 0, name)
+                self.assertLessEqual(width, 1024, name)
+                self.assertLessEqual(height, 1024, name)
+
+    def test_character_assets_are_in_wheel_package_data(self) -> None:
+        pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('"web/assets/characters/scout/*"', pyproject)
+        self.assertIn('"web/assets/characters/pete/*"', pyproject)
+        manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
+        self.assertIn("recursive-include offgrid/web *", manifest)
+        portable = (REPO_ROOT / "offgrid" / "portable.py").read_text(encoding="utf-8")
+        self.assertIn('_copy_required(staging, source, "offgrid")', portable)
+        fullbundle = (REPO_ROOT / "offgrid" / "fullbundle.py").read_text(encoding="utf-8")
+        self.assertIn('copy_tree(source_root / "offgrid", target / "offgrid")', fullbundle)
+
+    def test_lab_ui_loads_real_scout_files_without_placeholder_fallback(self) -> None:
+        index = (CONTROL_DIR / "index.html").read_text(encoding="utf-8")
+        script = (CONTROL_DIR / "control-language.js").read_text(encoding="utf-8")
+        panel = index[index.index('id="language-panel"'):index.index('id="learn-plan-panel"')]
+        self.assertIn('id="language-scout"', panel)
+        self.assertIn('src="./assets/characters/scout/scout-master-fixed-eyes.webp"', panel)
+        self.assertIn('alt="Scout"', panel)
+        self.assertNotIn("onerror", panel)
+        self.assertNotIn("onerror", script)
+        self.assertNotIn("placehold", panel.lower())
+        self.assertIn("setLanguageScout", script)
+        referenced = set(re.findall(r"assets/characters/(?:scout|pete)/[a-z0-9-]+\.webp", script))
+        self.assertTrue(referenced)
+        for relative in referenced:
+            self.assertTrue((self.ASSETS.parent.parent / relative).is_file(), relative)
+        for name in (
+            "scout-master-fixed-eyes.webp",
+            "scout-teacher.webp",
+            "scout-thumbs-up.webp",
+            "scout-expr-confused.webp",
+            "scout-expr-celebrating.webp",
+        ):
+            self.assertIn(name, {Path(item).name for item in referenced})
+            self.assertIn(name, self.SCOUT)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -102,6 +102,7 @@
       main { padding: 20px; }
     }
   </style>
+  <link rel="stylesheet" href="/offgrid-i18n.css">
 </head>
 <body>
   <main>
@@ -136,9 +137,12 @@
     <p id="pair-error" class="error" role="alert" aria-live="polite" hidden></p>
     <p class="note">Loopback access does not require a key unless one was configured.</p>
   </main>
+  <script src="/offgrid-i18n.js"></script>
   <script>
     (() => {
       "use strict";
+      const tr = (value) => (window.OffGridI18n ? window.OffGridI18n.t(value) : value);
+      const spanish = () => Boolean(window.OffGridI18n && window.OffGridI18n.lang() === "es");
       const next = new URLSearchParams(location.search).get("next") || "/";
       const target = next.startsWith("/") && !next.startsWith("//") &&
         next.indexOf("\\") === -1 && !/[\u0000-\u001f\u007f]/.test(next)
@@ -222,10 +226,14 @@
               if (response.status === 429) {
                 const wait = retrySeconds(response, data);
                 showError(error, wait > 0
-                  ? "Too many attempts. Wait " + wait + " seconds, then try again."
-                  : "Too many attempts. Wait a moment, then try again.");
+                  ? (spanish()
+                    ? "Demasiados intentos. Espere " + wait + " segundos y vuelva a intentarlo."
+                    : "Too many attempts. Wait " + wait + " seconds, then try again.")
+                  : (spanish()
+                    ? "Demasiados intentos. Espere un momento y vuelva a intentarlo."
+                    : "Too many attempts. Wait a moment, then try again."));
               } else if (response.status === 404) {
-                showError(error, "Pairing is not available on this Studio.");
+                showError(error, tr("Pairing is not available on this Studio."));
               } else {
                 showError(error, errorMessage(data, options.rejectedMessage));
               }
@@ -233,12 +241,12 @@
               return;
             }
             if (!data || data.authenticated !== true) {
-              showError(error, "The Studio session could not be started.");
+              showError(error, tr("The Studio session could not be started."));
               return;
             }
             window.location.replace(target);
           } catch (caught) {
-            showError(error, "Studio could not be reached. Check that it is still running.");
+            showError(error, tr("Studio could not be reached. Check that it is still running."));
           } finally {
             button.disabled = false;
             button.textContent = original;
@@ -256,9 +264,9 @@
           const key = document.getElementById("access-key").value;
           return key ? { key: key } : null;
         },
-        emptyMessage: "Enter the Studio access key.",
-        busyText: "Checking…",
-        rejectedMessage: "That access key was not accepted."
+        emptyMessage: tr("Enter the Studio access key."),
+        busyText: tr("Checking…"),
+        rejectedMessage: tr("That access key was not accepted.")
       });
 
       bindForm({
@@ -272,9 +280,9 @@
           const label = document.getElementById("pair-device-label").value.trim();
           return code ? { pair_code: code, device_label: label } : null;
         },
-        emptyMessage: "Enter the pairing code.",
-        busyText: "Pairing…",
-        rejectedMessage: "That pairing code was not accepted. It may be expired or already used."
+        emptyMessage: tr("Enter the pairing code."),
+        busyText: tr("Pairing…"),
+        rejectedMessage: tr("That pairing code was not accepted. It may be expired or already used.")
       });
     })();
   </script>

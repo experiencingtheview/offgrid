@@ -589,3 +589,58 @@ input:focus:not(:focus-visible), select:focus:not(:focus-visible), textarea:focu
 .rescue-box h4 { margin: 0.4rem 0 0.15rem; font-size: 0.82rem; }
 .rescue-box p { margin: 0.25rem 0; }
 .field-task-done { margin: 0.35rem 0 0.45rem; }
+
+/* Language lab: offline phrase drills */
+.language-panel { margin-bottom: 0.8rem; }
+.language-intro { display: flex; align-items: flex-start; gap: 0.85rem; }
+.language-intro > p { flex: 1 1 auto; margin-bottom: 0.65rem; }
+.language-scout-card { flex: 0 0 auto; display: flex; align-items: flex-start; gap: 0.55rem; max-width: min(100%, 460px); margin: 0; padding: 0; }
+.learn-scout-card { margin-bottom: 0.75rem; max-width: 100%; }
+.language-scout-figure { flex: 0 0 auto; width: 104px; height: 104px; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: #fff; }
+.language-scout-art { display: block; width: 100%; height: 100%; object-fit: contain; }
+.language-scout-bubble { flex: 1 1 auto; min-width: 0; border: 1px solid var(--line); border-radius: 12px; background: #121820; padding: 0.45rem 0.55rem; font-size: 0.78rem; line-height: 1.35; }
+.language-scout-bubble-text { margin: 0; overflow-wrap: anywhere; }
+.language-scout-echo { margin: 0; font-weight: 600; color: #cbd6e1; overflow-wrap: anywhere; }
+.language-scout-bubble p + p { margin-top: 0.25rem; }
+.language-scout-card[data-mood="proud"] .language-scout-bubble,
+.language-scout-card[data-mood="complete"] .language-scout-bubble { border-color: rgba(123, 198, 147, 0.42); }
+.language-scout-card[data-mood="wrong"] .language-scout-bubble { border-color: rgba(223, 186, 106, 0.42); }
+.language-lesson { margin: 0.7rem 0; padding: 0.7rem; border: 1px solid var(--line); border-radius: 8px; background: #121820; }
+.language-prompt { font-weight: 600; margin: 0.35rem 0; }
+.language-source { font-size: 1.05rem; margin: 0.35rem 0; }
+.language-options { display: grid; grid-template-columns: 1fr; gap: 0.4rem; margin: 0.5rem 0; }
+.language-options .language-option { width: 100%; text-align: left; justify-content: flex-start; }
+.language-phrase { align-items: flex-start; gap: 0.5rem; }
+.language-phrase .mastery-track { margin-top: 0.3rem; }
+.language-course-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin: 0.5rem 0; }
+.language-course-row label { font-weight: 600; }
+.language-course-row select { min-height: 44px; max-width: 100%; }
+.language-life-card { align-items: flex-start; }
+.language-life-priorities { margin: 0.35rem 0 0 1.1rem; padding: 0; font-size: 0.78rem; color: var(--muted); }
+.language-life-priorities li { margin: 0.12rem 0; }
+.language-life-gaps { margin: 0.35rem 0 0; }
+.language-scenario-register { align-items: flex-start; }
+.language-scenario-register.locked { border-style: dashed; }
+.language-scenario-register.locked .item-main { opacity: 0.9; }
+.language-scenario-list { display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.45rem; width: 100%; }
+.language-scenario-card { border: 1px solid var(--line-soft); background: #0f141b; border-radius: 8px; padding: 0.45rem 0.55rem; display: flex; flex-direction: column; gap: 0.3rem; }
+.language-scenario-card .language-scenario-play { align-self: flex-start; }
+.language-scenario-locked { display: block; margin-top: 0.2rem; }
+.language-tier-row { align-items: flex-start; }
+.language-tier-next { margin: 0.4rem 0 0; }
+.language-honesty-flags { display: flex; flex-wrap: wrap; gap: 0.3rem; margin: 0.35rem 0 0.2rem; }
+.language-honesty-flag { display: inline-block; border: 1px solid var(--line-soft); border-radius: 999px; padding: 0.15rem 0.5rem; font-size: 0.72rem; color: var(--muted); }
+.language-panel [dir="rtl"] { text-align: right; unicode-bidi: isolate; }
+.language-options .language-option[dir="rtl"] { text-align: right; justify-content: flex-end; }
+.language-panel input[dir="rtl"] { text-align: right; }
+@media (max-width: 640px) {
+  .language-intro { flex-direction: column-reverse; }
+  .language-scout-card { max-width: 100%; width: 100%; }
+  .language-scout-figure { width: 84px; height: 84px; }
+}
+
+/* Optional language packs */
+.language-pack-row { align-items: flex-start; gap: 0.5rem; }
+.language-pack-row .item-main { min-width: 0; }
+.language-pack-row .item-detail { display: block; margin-top: 0.15rem; }
+.language-pack-base { border-left: 3px solid var(--accent); }

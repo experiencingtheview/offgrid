@@ -1,6 +1,9 @@
 /* OffGrid Command Center: core, system, model and chat. */
 "use strict";
 
+  const offgridTr = (value) =>
+    window.OffGridI18n && typeof window.OffGridI18n.t === "function" ? window.OffGridI18n.t(value) : value;
+
   const VIEW_META = {
     home: {
       title: "Chat",
@@ -134,7 +137,9 @@
     lessonCancelRequested: false,
     lastLessonRequest: null,
     searchTimer: 0,
-    searchQuery: ""
+    searchQuery: "",
+    language: null,
+    languageCode: ""
   };
 
   const byId = (id) => document.getElementById(id);
@@ -735,7 +740,10 @@
     try {
       if (selected === "home") await loadHome();
       else if (selected === "control") await loadOverview();
-      else if (selected === "learn") await loadLearning();
+      else if (selected === "learn") {
+        await loadLearning();
+        if (typeof loadLanguage === "function") await loadLanguage();
+      }
       else if (selected === "field") await loadFieldMode();
       else if (selected === "hub") await loadHub();
       else if (selected === "security") {
@@ -999,12 +1007,12 @@
     const machine = measuredMachine(m);
     const gpuNames = measuredGpus(m);
     const rows = [
-      ["Operating system", (m.os || m.platform || "Unknown") + (machine ? " · " + machine : "")],
-      ["CPU", (m.cpu_count ? m.cpu_count + " threads · " : "") + (m.cpu_model || "Unknown")],
-      ["Memory", m.ram_gb ? formatGb(m.ram_gb) : "Unknown"],
-      ["Disk free", m.disk_free_gb !== undefined ? formatGb(m.disk_free_gb) : "Unknown"],
-      ["Graphics", (gpuNames.length ? gpuNames.join(", ") : "None detected") + (m.vram_gb ? " · " + formatGb(m.vram_gb) + " VRAM" : "")],
-      ["Workspace", m.workspace || "This computer"]
+      [offgridTr("Operating system"), (m.os || m.platform || offgridTr("Unknown")) + (machine ? " · " + machine : "")],
+      [offgridTr("CPU"), (m.cpu_count ? m.cpu_count + " " + offgridTr("threads") + " · " : "") + (m.cpu_model || offgridTr("Unknown"))],
+      [offgridTr("Memory"), m.ram_gb ? formatGb(m.ram_gb) : offgridTr("Unknown")],
+      [offgridTr("Disk free"), m.disk_free_gb !== undefined ? formatGb(m.disk_free_gb) : offgridTr("Unknown")],
+      [offgridTr("Graphics"), (gpuNames.length ? gpuNames.join(", ") : offgridTr("None detected")) + (m.vram_gb ? " · " + formatGb(m.vram_gb) + " VRAM" : "")],
+      [offgridTr("Workspace"), m.workspace || offgridTr("This computer")]
     ];
     rows.forEach(([label, value]) => {
       if (containerId === "system-measured") {
@@ -1413,7 +1421,7 @@
       }
       await refreshPeerSettings();
       if (state.activeView === "home") await loadHome();
-      if (state.activeView === "learn") await loadLearning();
+      if (state.activeView === "learn") await loadView("learn");
       if (state.activeView === "system") await loadSystem();
     } catch (error) {
       setError("onboarding-error", friendlyApiError(error, "Setup could not be saved."));

@@ -585,6 +585,7 @@ def build_bundle(
             "LICENSE",
             "docs/CONTROL_CENTER.md",
             "docs/PHONE_FIELD_CHECKLIST.md",
+            "docs/TRANSLATION.md",
             "docs/MODEL_PROOF.md",
             "docs/MODEL_KITS.md",
             "docs/FIELD_PACK.md",
@@ -601,6 +602,10 @@ def build_bundle(
             "docs/PANIC.md",
         ):
             _copy_required(staging, assets, name)
+        if (assets / "language-packs").is_dir():
+            _copy_required(staging, assets, "language-packs")
+        elif (source / "language-packs").is_dir():
+            _copy_required(staging, source, "language-packs")
         if with_tests:
             _copy_required(staging, source, "tests")
         for launcher in BUNDLE_EXECUTABLE_PATHS:

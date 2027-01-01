@@ -82,6 +82,34 @@ browser storage. They do not replace the close-and-reopen check on real phones.
 3. Confirm that the "New Field version ready" banner appears and that "Refresh
    to update" loads the page again.
 
+## Spanish language check
+
+1. Open the Language selector on the Field page and choose **Español**.
+2. Confirm that the page title, toolbar, buttons, pairing status and privacy
+   line show Spanish text. Reload and confirm the choice is kept.
+3. Open every emergency card (Primeros auxilios, Agua, Fuego, Electricidad)
+   and the 5 base checklists (before work, water, fire, first aid, power).
+   Confirm that the Spanish title, steps, stop conditions and disclaimer are
+   readable and nothing is cut off. The 4 later safety checklists stay in
+   English for now.
+4. Open a phrasebook entry. Confirm it shows the Spanish phrase, the English
+   line and the rough pronunciation guide.
+5. Tap "Leer en voz alta" / "Read aloud" on a Spanish card. Confirm that the
+   phone tries the Spanish voice (`es-ES`). If no voice is available, confirm
+   the page says so and the full text stays visible.
+6. Stop the local hub and Refresh. Confirm the saved copy shows the Spanish
+   **Copia sin conexión** label and notice, then start the hub again.
+7. Switch back to **English** and confirm the English text returns.
+   Also check the **English / Español** selectors on Phone Home, AR Field,
+   Studio (sign-in, Translate and Voice panels) and Command Center core
+   navigation. Confirm long help text that stays English is expected and
+   listed as a gap in TRANSLATION.md.
+8. Optional local voice: after
+   `sh scripts/termux_voice_setup.sh --install --tts-model-es`, test
+   **Speak translation** in Studio. Record whether real Spanish audio plays
+   and how long it takes. Do not mark the Spanish voice verified until this
+   passes on the phone.
+
 ## Results
 
 Record each result on both phones. Use "Pass", "Fail", or "Not checked".
@@ -96,6 +124,10 @@ Record each result on both phones. Use "Pass", "Fail", or "Not checked".
 | Old offline copy warning appears after 24 hours |  |  |  |
 | Large text stays readable and is kept |  |  |  |
 | Read aloud starts and stops |  |  |  |
+| Spanish selector localizes labels, 4 cards, 5 base checklists and offline copy text |  |  |  |
+| 4 later safety checklists stay in English (known gap) |  |  |  |
+| Spanish phrasebook opens and reads aloud |  |  |  |
+| Optional Spanish local voice plays (not yet verified) |  |  |  |
 | Text stays visible without a phone voice |  |  |  |
 | Update notice appears and refresh works |  |  |  |
 
