@@ -331,6 +331,28 @@ LANGUAGES: Tuple[Dict[str, Any], ...] = (
                  'do-not-enter': {'text': 'İçeri girmeyin!', 'say': 'ee-CHEH-ree geer-MEH-yeen'},
                  'speak-english': {'text': 'İngilizce biliyor musunuz?',
                                    'say': 'een-gee-LEEZ-jeh bee-lee-YOHR moo-soo-NOOZ'}}},
+    {'code': 'vi',
+     'name': 'Vietnamese',
+     'native_name': 'Tiếng Việt',
+     'direction': 'ltr',
+     'content_status': 'starter-set-dictionary-checked',
+     'review_note': 'Vietnamese starter set checked against dictionaries and reference guides. Not reviewed by a '
+                    'native speaker; voice playback, speech recognition and model translation are unverified '
+                    'roadmap items.',
+     'phrases': {'help': {'text': 'Cứu tôi với!', 'say': 'kew toy vuh-ee'},
+                 'i-need-help': {'text': 'Tôi cần giúp đỡ.', 'say': 'toy kuhn zoop duh'},
+                 'call-ambulance': {'text': 'Gọi xe cấp cứu!', 'say': 'goy seh kup kew'},
+                 'doctor': {'text': 'Tôi cần bác sĩ.', 'say': 'toy kuhn bahk see'},
+                 'hospital': {'text': 'Bệnh viện ở đâu?', 'say': 'ben vee-en uh dow'},
+                 'medicine': {'text': 'Tôi cần thuốc.', 'say': 'toy kuhn thoo-ok'},
+                 'food': {'text': 'Tôi cần thức ăn.', 'say': 'toy kuhn thuk an'},
+                 'water': {'text': 'Tôi có thể lấy nước uống ở đâu?',
+                           'say': 'toy kaw teh lay nuh-uk oo-ong uh dow'},
+                 'lost': {'text': 'Tôi bị lạc.', 'say': 'toy bee lahk'},
+                 'careful': {'text': 'Cẩn thận!', 'say': 'kuhn tuhn'},
+                 'do-not-enter': {'text': 'Không được vào.', 'say': 'kawng duh-uk vow'},
+                 'speak-english': {'text': 'Bạn có nói tiếng Anh không?',
+                                   'say': 'bahn kaw noy tee-eng ahn kawng'}}},
 )
 
 _BY_CODE: Dict[str, Dict[str, Any]] = {item["code"]: item for item in LANGUAGES}
