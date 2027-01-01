@@ -508,6 +508,33 @@ class LanguageCourseTests(unittest.TestCase):
         self.assertEqual(exported["language"]["courses"]["es"]["records"]["help"]["mastery"], 0.6)
         self.assertNotIn("junk", exported["language"])
 
+    def test_registry_order_and_language_metadata(self):
+        expected = (
+            "es", "zh", "hi", "fr", "ar", "bn", "pt", "ru",
+            "de", "ja", "it", "ko", "tr", "vi", "id", "ur", "pl",
+        )
+        self.assertEqual(language_catalog.language_codes(), expected)
+        native_names = {
+            "es": "Español", "zh": "中文", "hi": "हिन्दी", "fr": "Français",
+            "ar": "العربية", "bn": "বাংলা", "pt": "Português", "ru": "Русский",
+            "de": "Deutsch", "ja": "日本語", "it": "Italiano", "ko": "한국어",
+            "tr": "Türkçe", "vi": "Tiếng Việt", "id": "Bahasa Indonesia",
+            "ur": "اردو", "pl": "Polski",
+        }
+        for code in expected:
+            info = language_catalog.language_info(code)
+            self.assertEqual(info["native_name"], native_names[code])
+            self.assertEqual(info["direction"], "rtl" if code in {"ar", "ur"} else "ltr")
+            if code == "es":
+                self.assertEqual(info["content_status"], "phrasebook-reviewed")
+                self.assertEqual(len(language_course.phrases_for(code)), 33)
+            else:
+                self.assertEqual(info["content_status"], "starter-set-dictionary-checked")
+                self.assertEqual(len(language_course.phrases_for(code)), 12)
+                self.assertEqual(language_catalog.missing_phrase_ids(code, tuple(item["id"] for item in phrasebook.PHRASES)), [item["id"] for item in phrasebook.PHRASES if item["id"] not in language_catalog.STARTER_PHRASE_IDS])
+        self.assertIsNone(language_catalog.language_info("zz"))
+        self.assertEqual(sum(len(language_course.phrases_for(code)) for code in expected), 225)
+
     def test_text_normalization_handles_scripts_and_rtl(self):
         norm = language_course._norm_text
         self.assertEqual(norm("Llame a la policía.", "es"), norm("llame a la policia", "es"))
@@ -742,6 +769,11 @@ class LanguageUiTests(unittest.TestCase):
             "spaced",
             "self-check",
             "phrasebook",
+            "17 languages",
+            "starter set",
+            "verified_on_phone: false",
+            'dir="rtl"',
+            "courses",
         ):
             self.assertIn(marker, lowered)
 

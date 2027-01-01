@@ -735,10 +735,55 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     if (view === "learn") {
       await waitFor(
         cdp,
-        "document.querySelectorAll('#language-groups > *').length === 4 && document.querySelectorAll('#language-mastery > *').length === 33",
+        "document.querySelectorAll('#language-groups > *').length === 4 && document.querySelectorAll('#language-mastery > *').length === 33 && document.querySelectorAll('#language-select option').length === 17",
         "the Language lab overview to load on the Learn view",
         timeoutMs
       );
+      const languageSwitch = await evaluate(
+        cdp,
+        `(async () => {
+          const select = document.getElementById('language-select');
+          const mastery = document.getElementById('language-mastery');
+          const groups = document.getElementById('language-groups');
+          if (!select || !mastery || !groups) return { ok: false, step: 'missing nodes' };
+          const waitUntil = async (test, label) => {
+            const deadline = Date.now() + 20000;
+            while (Date.now() < deadline) {
+              if (test()) return true;
+              await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            return label;
+          };
+          const rowDir = () => {
+            const strong = mastery.querySelector(':scope > * strong');
+            return strong ? { dir: strong.getAttribute('dir') || '', lang: strong.getAttribute('lang') || '' } : { dir: '', lang: '' };
+          };
+          select.value = 'ar';
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+          const arabic = await waitUntil(() => mastery.children.length === 12 && groups.children.length === 4 && rowDir().dir === 'rtl' && rowDir().lang === 'ar', 'arabic load');
+          if (arabic !== true) return { ok: false, step: 'arabic', detail: arabic };
+          const arabicInfo = { rows: mastery.children.length, option: select.value, ...rowDir() };
+          select.value = 'ur';
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+          const urdu = await waitUntil(() => select.value === 'ur' && mastery.children.length === 12 && groups.children.length === 4 && rowDir().dir === 'rtl' && rowDir().lang === 'ur', 'urdu load');
+          if (urdu !== true) return { ok: false, step: 'urdu', detail: urdu };
+          const urduInfo = { rows: mastery.children.length, option: select.value, ...rowDir() };
+          select.value = 'es';
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+          const spanish = await waitUntil(() => select.value === 'es' && mastery.children.length === 33 && rowDir().dir === 'ltr' && rowDir().lang === 'es', 'spanish return');
+          if (spanish !== true) return { ok: false, step: 'spanish', detail: spanish };
+          return { ok: true, arabicInfo, urduInfo, spanishRows: mastery.children.length };
+        })()`
+      );
+      if (!languageSwitch || languageSwitch.ok !== true) {
+        throw new Error("the Language lab course switch failed: " + JSON.stringify(languageSwitch || {}));
+      }
+      if (
+        languageSwitch.arabicInfo.dir !== "rtl" || languageSwitch.arabicInfo.lang !== "ar" ||
+        languageSwitch.urduInfo.dir !== "rtl" || languageSwitch.urduInfo.lang !== "ur"
+      ) {
+        throw new Error("the Language lab RTL attributes are wrong: " + JSON.stringify(languageSwitch));
+      }
     }
     await recordAccessibility("view " + view);
     const focusAfterView = await evaluate(

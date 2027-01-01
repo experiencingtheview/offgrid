@@ -379,36 +379,60 @@ answers, a task and a payoff. `survival_study_guide` and
 `scavenging_study_guide` return `None` for topics outside their own domains.
 The guides are local text and print offline.
 
-## Language lab: offline Spanish phrase drills
+## Language lab: offline phrase drills for 17 languages
 
 The Learning Center includes a **Language lab** that turns the human-written
-emergency phrasebook into short, offline Spanish lessons. It reuses the
-Learning Center store (`.offgrid/command-center/learning.json`), XP, streak,
-review scheduler and daily goal, so language progress appears with the rest of
-Learning Center progress. It does not add a second progress store, model,
-account, cloud service, telemetry or browser storage.
+emergency phrasebook into short, offline lessons. It covers Spanish (the full
+33-phrase course) and starter sets for 16 more languages, in this order:
+Mandarin Chinese (`zh`), Hindi (`hi`), French (`fr`), Arabic (`ar`), Bengali
+(`bn`), Portuguese (`pt`), Russian (`ru`), German (`de`), Japanese (`ja`),
+Italian (`it`), Korean (`ko`), Turkish (`tr`), Vietnamese (`vi`), Indonesian
+(`id`), Urdu (`ur`) and Polish (`pl`). It reuses the Learning Center store
+(`.offgrid/command-center/learning.json`), XP, streak, review scheduler and
+daily goal, so language progress appears with the rest of Learning Center
+progress. It does not add a second progress store, model, account, cloud
+service, telemetry or browser storage.
 
-* **Source:** all 33 phrases and every pronunciation guide come from
-  `offgrid/phrasebook.py` (reviewed 2026-12-30). Four mastery groups map to
-  the six phrasebook categories: Emergency help, Medical, Travel essentials
-  (water and food, shelter, navigation) and Safety. The phrasebook stays the
-  single owner of the English/Spanish pairs.
+* **Source:** Spanish keeps all 33 phrases and every pronunciation guide from
+  `offgrid/phrasebook.py` (reviewed 2026-12-30); the phrasebook stays the
+  single owner of the English/Spanish pairs. Each other language has a
+  12-phrase starter set in `offgrid/language_catalog.py`: 3 phrases in each of
+  the four mastery groups (Emergency help, Medical, Travel essentials,
+  Safety), checked against dictionaries and reference guides. The 21 missing
+  phrasebook phrases per language are reported as a coverage gap (12 of 33),
+  and native-speaker review is still pending. No copyrighted course content
+  is fetched; all text is local data.
+* **Progress state:** `state["language"]` stores `selected` and one entry per
+  language under `courses`, each with its own records, skills, history, active
+  lesson and daily goal. Older single-course Spanish state migrates to
+  `courses.es`; unknown language codes are dropped. XP, streak, review and
+  reset logic stay shared.
 * **Short daily lessons:** the daily lesson has up to 6 phrases (about 5
   minutes) and mixes all four drill styles: reading, listening, writing and
   speaking. A short path splits the four groups into 9 lessons of up to 4
   phrases.
 * **Drills:** reading chooses the meaning; listening chooses the phrase you
-  heard and can play it with the local voice helper; writing types the Spanish
-  phrase and accepts missing accents and punctuation with an exact-spelling
-  note; speaking asks you to say the phrase aloud and check yourself.
+  heard and can play it with the local voice helper (Spanish only); writing
+  types the phrase and accepts missing accents and punctuation with an
+  exact-spelling note; speaking asks you to say the phrase aloud and check
+  yourself. Text normalization preserves each script (Chinese characters,
+  Japanese kana, Hangul, Devanagari, Bengali, Cyrillic, Arabic and Urdu
+  letters) and ignores optional Arabic and Urdu diacritics. Arabic and Urdu
+  set `dir="rtl"` and `lang` on phrase rows, drill prompts, options, reveal
+  text and the writing input, with right-aligned styling in `control.css`.
 * **Offline honesty:** reading and writing work fully offline. Listening plays
   audio through the local voice helper when one is installed and otherwise
-  falls back to the phrasebook pronunciation guide. Speaking is a self-check;
-  speech recognition is not available. Reading and writing drills were checked
-  in Chrome on a real Android phone (DOOGEE S41 Max) against the phone-hosted
-  Command Center, so their payload marks `verified_on_phone: true`. A Spanish
-  voice and speech recognition are **not verified on phone hardware**; listening
-  and speaking stay `verified_on_phone: false`, and the payload and UI say so.
+  falls back to the phrasebook pronunciation guide; the local voice helper is
+  Spanish only, so other languages show an honest message and the
+  pronunciation guide. Speaking is a self-check; speech recognition is not
+  available. Spanish reading and writing drills were checked in Chrome on a
+  real Android phone (DOOGEE S41 Max) against the phone-hosted Command
+  Center, so their payload marks `verified_on_phone: true`. That phone test
+  does not transfer to any other language: all drills in the 16 new languages
+  stay `verified_on_phone: false`. Voice playback, speech recognition and
+  model translation are `unverified-roadmap` with `verified_on_phone: false`
+  in every language payload; a Spanish voice and speech recognition are
+  **not verified on phone hardware**, and the payload and UI say so.
 * **Spaced repetition:** each phrase keeps mastery, attempts, skill counts,
   a review interval and a next-review time. Correct answers raise mastery and
   reuse the Learning Center review intervals (2 to 30 days); wrong answers
@@ -418,18 +442,20 @@ account, cloud service, telemetry or browser storage.
   bytes), shown next to writing drills and each phrase row. Writing answers
   over 200 UTF-8 bytes are refused. Mesh text is message formatting only;
   OffGrid has no radio transport.
-* **Interface language:** the new panel labels have human-written Spanish
-  entries in `offgrid/web/control/control-i18n.js`. Lesson prompts and phrase
-  text stay in English and Spanish as learning content.
-* **Files and routes:** `offgrid/language_course.py`,
-  `offgrid/web/control/control-language.js`, `GET /api/language`,
-  `POST /api/language/start` and `POST /api/language/answer`. Reset and delete
-  use the existing Learning Center data controls, and export includes
-  `language`.
+* **Interface language:** the panel labels, Course selector and source and
+  honesty notes have human-written Spanish entries in
+  `offgrid/web/control/control-i18n.js`. Lesson prompts and phrase text stay
+  in English and the target language as learning content.
+* **Files and routes:** `offgrid/language_catalog.py`,
+  `offgrid/language_course.py`, `offgrid/web/control/control-language.js`,
+  `GET /api/language?lang=<code>`, `POST /api/language/start` (accepts
+  `language`) and `POST /api/language/answer`. Reset and delete use the
+  existing Learning Center data controls, and export includes `language`.
 * **Tests:** `tests/test_language_course.py` covers phrasebook coverage, the
   200-byte limit, daily lesson style mix, socket-blocked offline paths,
-  accent-tolerant writing, spaced repetition, streaks, local storage, routes,
-  UI wiring and docs.
+  accent-tolerant writing, script and RTL normalization, per-language
+  progress isolation, state migration, honest per-language flags, streaks,
+  local storage, routes, UI wiring and docs.
 
 ## Where the content lives
 
