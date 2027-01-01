@@ -184,6 +184,16 @@
   background: #14161a;
 }
 
+#offgrid-home .offgrid-recipe.offgrid-recipe-target {
+  border-color: #ff8a3d;
+  box-shadow: 0 0 0 2px rgba(255, 138, 61, 0.35);
+}
+
+#offgrid-home .offgrid-recipe.offgrid-recipe-target:focus {
+  outline: 2px solid #fdba74;
+  outline-offset: 2px;
+}
+
 #offgrid-home .offgrid-recipe-title {
   display: flex;
   align-items: baseline;
@@ -363,6 +373,307 @@
   margin: 0;
   color: #a1a1aa;
   font-size: 10px;
+}
+
+#offgrid-home .offgrid-home-packs {
+  margin: 12px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid #27272a;
+}
+
+#offgrid-home .offgrid-home-packs-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#offgrid-home .offgrid-home-packs-head strong {
+  color: #e4e4e7;
+  font-size: 12px;
+}
+
+#offgrid-home .offgrid-home-packs-head span {
+  color: #a1a1aa;
+  font-size: 8px;
+  letter-spacing: 0.04em;
+  text-align: right;
+  text-transform: uppercase;
+}
+
+#offgrid-home .offgrid-home-packs-lede {
+  margin: 4px 0 8px;
+  color: #a1a1aa;
+  font-size: 10px;
+}
+
+#offgrid-home .offgrid-home-pack-list {
+  display: grid;
+  gap: 6px;
+}
+
+#offgrid-home .offgrid-pack-card {
+  padding: 7px 8px;
+  border: 1px solid #3f3f46;
+  border-radius: 9px;
+  background: #14161a;
+}
+
+#offgrid-home .offgrid-pack-card-active {
+  border-color: #ff8a3d;
+}
+
+#offgrid-home .offgrid-pack-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+#offgrid-home .offgrid-pack-card-head strong {
+  color: #f4f4f5;
+  font-size: 11px;
+}
+
+#offgrid-home .offgrid-pack-card-head span {
+  color: #a1a1aa;
+  font-size: 8px;
+  white-space: nowrap;
+}
+
+#offgrid-home .offgrid-pack-card p {
+  margin: 3px 0 6px;
+  color: #d4d4d8;
+  font-size: 10px;
+}
+
+#offgrid-home .offgrid-pack-detail {
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid #52525b;
+  border-radius: 9px;
+  background: #14161a;
+}
+
+#offgrid-home .offgrid-pack-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+#offgrid-home .offgrid-pack-detail-head strong {
+  display: block;
+  color: #f4f4f5;
+  font-size: 12px;
+}
+
+#offgrid-home .offgrid-pack-detail-head span {
+  display: block;
+  margin-top: 1px;
+  color: #fdba74;
+  font-size: 9px;
+}
+
+#offgrid-home .offgrid-pack-detail h4 {
+  margin: 9px 0 3px;
+  color: #fdba74;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+#offgrid-home .offgrid-pack-detail p {
+  margin: 3px 0;
+  color: #d4d4d8;
+  font-size: 10px;
+}
+
+#offgrid-home .offgrid-pack-explain {
+  color: #a1a1aa !important;
+}
+
+#offgrid-home .offgrid-pack-list {
+  margin: 0;
+  padding-left: 15px;
+  color: #d4d4d8;
+  font-size: 10px;
+}
+
+#offgrid-home .offgrid-pack-list li {
+  margin: 0 0 4px;
+}
+
+#offgrid-home .offgrid-pack-tag {
+  margin-left: 4px;
+  padding: 1px 5px;
+  border: 1px solid #52525b;
+  border-radius: 999px;
+  color: #a1a1aa;
+  font-size: 8px;
+  text-transform: uppercase;
+}
+
+#offgrid-home .offgrid-pack-recipes {
+  display: grid;
+  gap: 6px;
+}
+
+#offgrid-home .offgrid-pack-recipe {
+  padding-left: 7px;
+  border-left: 2px solid #52525b;
+}
+
+#offgrid-home .offgrid-pack-recipe strong {
+  color: #f4f4f5;
+  font-size: 10px;
+}
+
+#offgrid-home .offgrid-pack-recipe p {
+  color: #a1a1aa;
+  font-size: 9px;
+}
+
+#offgrid-home .offgrid-pack-fixed {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid #27272a;
+}
+
+#offgrid-home .offgrid-pack-fixed p {
+  color: #a1a1aa;
+  font-size: 9px;
+}
+
+#offgrid-home .offgrid-pack-inputs {
+  display: grid;
+  gap: 6px;
+  margin: 6px 0;
+}
+
+#offgrid-home .offgrid-pack-field {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  color: #a1a1aa;
+  font-size: 9px;
+}
+
+#offgrid-home .offgrid-pack-field input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid #52525b;
+  border-radius: 6px;
+  background: #18181b;
+  color: #f4f4f5;
+  font: inherit;
+  font-size: 10px;
+}
+
+#offgrid-home .offgrid-pack-field input:focus {
+  border-color: #ff8a3d;
+  outline: none;
+}
+
+#offgrid-home .offgrid-pack-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: #e4e4e7;
+  font-size: 10px;
+}
+
+#offgrid-home .offgrid-pack-check input {
+  margin: 0;
+}
+
+#offgrid-home .offgrid-pack-detail small {
+  display: block;
+  color: #a1a1aa;
+  font-size: 8px;
+}
+
+#offgrid-home .offgrid-pack-actions {
+  margin: 4px 0 0;
+}
+
+#offgrid-home .offgrid-pack-result {
+  margin-top: 7px;
+}
+
+#offgrid-home .offgrid-pack-outcome {
+  margin-bottom: 6px;
+  padding: 6px 7px;
+  border: 1px solid #3f3f46;
+  border-radius: 7px;
+  background: #18181b;
+}
+
+#offgrid-home .offgrid-pack-triggered {
+  border-color: #6b4b2a;
+  background: #221a12;
+}
+
+#offgrid-home .offgrid-pack-clear {
+  border-color: #2f3d2f;
+}
+
+#offgrid-home .offgrid-pack-outcome-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+#offgrid-home .offgrid-pack-outcome-head strong {
+  color: #f4f4f5;
+  font-size: 10px;
+}
+
+#offgrid-home .offgrid-pack-outcome-head span {
+  color: #a1a1aa;
+  font-size: 8px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+#offgrid-home .offgrid-pack-triggered .offgrid-pack-outcome-head span {
+  color: #fdba74;
+}
+
+#offgrid-home .offgrid-pack-outcome ul {
+  margin: 4px 0 0;
+  padding-left: 14px;
+  color: #a1a1aa;
+  font-size: 9px;
+}
+
+#offgrid-home .offgrid-pack-met {
+  color: #86efac;
+}
+
+#offgrid-home .offgrid-pack-outcome p {
+  margin: 4px 0 0;
+  color: #e4e4e7;
+  font-size: 10px;
+}
+
+#offgrid-home .offgrid-pack-outcome .offgrid-pack-why {
+  color: #a1a1aa;
+  font-size: 9px;
+}
+
+#offgrid-home .offgrid-pack-input-summary {
+  color: #a1a1aa !important;
+  font-size: 9px !important;
+}
+
+#offgrid-home .offgrid-pack-note {
+  color: #fdba74 !important;
+  font-size: 9px !important;
 }
 
 #offgrid-home .offgrid-home-connect-head {
@@ -1990,4 +2301,113 @@
 
 #offgrid-mechanic .offgrid-mechanic-plan .offgrid-mechanic-stop {
   color: #fca5a5;
+}
+
+/* Panic button on Studio Home */
+#offgrid-panic {
+  margin: 18px 0;
+  padding: 14px;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  border-radius: 12px;
+  background: rgba(127, 29, 29, 0.12);
+}
+
+#offgrid-panic .offgrid-panic-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+#offgrid-panic .offgrid-panic-status {
+  font-size: 12px;
+  color: #fca5a5;
+}
+
+#offgrid-panic .offgrid-panic-lede,
+#offgrid-panic .offgrid-panic-hint {
+  font-size: 12px;
+  opacity: 0.85;
+  margin: 6px 0;
+}
+
+#offgrid-panic .offgrid-panic-message {
+  min-height: 1em;
+  font-size: 12px;
+  color: #fde68a;
+}
+
+#offgrid-panic .offgrid-panic-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+  margin: 8px 0;
+}
+
+#offgrid-panic .offgrid-panic-row label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+#offgrid-panic .offgrid-panic-check {
+  display: inline-flex;
+  flex-direction: row;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+}
+
+#offgrid-panic .offgrid-panic-trigger {
+  min-height: 52px;
+  min-width: 190px;
+  padding: 10px 18px;
+  border-radius: 10px;
+  border: 2px solid #fca5a5;
+  background: #b91c1c;
+  color: #fff7f7;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+#offgrid-panic .offgrid-panic-trigger:disabled {
+  opacity: 0.5;
+}
+
+#offgrid-panic .offgrid-panic-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 14px;
+}
+
+#offgrid-panic h4 {
+  margin: 10px 0 4px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.85;
+}
+
+#offgrid-panic .offgrid-panic-list {
+  margin: 4px 0;
+  padding-left: 18px;
+  font-size: 12px;
+}
+
+#offgrid-panic .offgrid-panic-item {
+  margin: 3px 0;
+}
+
+#offgrid-panic .offgrid-panic-actions {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0;
+}
+
+#offgrid-panic .offgrid-panic-details {
+  margin-top: 10px;
+  font-size: 12px;
 }

@@ -124,6 +124,11 @@ from .field_reviews import (
 )
 from .field_pack import FieldPackError, describe_pack, install_pack
 from .fleet import Fleet
+from .companion_apps import ChecklistError
+from .companion_link import CompanionLink, CompanionLinkError
+from .guided_setup import GuidedSetup, GuidedSetupError
+from .phone import PhoneError, PhoneGateway
+from .phone_companion import CompanionError
 from .learning_game import LearningError, LearningGame
 from .manuals import ManualError
 from .model_proof import (
@@ -828,6 +833,8 @@ class ControlCenterApp:
         field_speech: Any = None,
         power_sampler: Optional[Callable[[], Any]] = None,
         coding_check_runner: Optional[Callable[..., Any]] = None,
+        companion_gateway: Any = None,
+        guided_setup: Any = None,
     ) -> None:
         self.root = Path(root).expanduser()
         self.clock = clock or time.time
@@ -864,6 +871,10 @@ class ControlCenterApp:
         self.field_speech = field_speech if field_speech is not None else FieldSpeech()
         self.power_sampler = power_sampler
         self.coding_check_runner = coding_check_runner
+        self._companion_gateway = companion_gateway
+        self._companion_link_instance: Any = None
+        self._panic_instance: Optional[Any] = None
+        self._guided_setup = guided_setup
         self._heavy_job_paused = False
         self._heavy_job_pause_causes: List[str] = []
         self._security_actions_instance: Optional[Any] = None
@@ -901,6 +912,14 @@ class ControlCenterApp:
             (RequestError, ScheduleError, LockError, PacketPresetError, FieldReviewError),
         ):
             return self._error(400, exc)
+        if isinstance(
+            exc,
+            (GuidedSetupError, CompanionError, ChecklistError, CompanionLinkError),
+        ):
+            return self._error(400, exc)
+        if isinstance(exc, PhoneError):
+            status = int(getattr(exc, "status", 500) or 500)
+            return self._error(status, exc)
         if isinstance(exc, SystemProfileError):
             message = str(exc)
             if "complete first-run" in message.lower():
@@ -2331,6 +2350,17 @@ class ControlCenterApp:
                 return 200, self._overview()
             if route == "/api/onboarding":
                 return 200, self._onboarding_payload()
+            if route == "/api/guided-setup":
+                return 200, self._guided().snapshot()
+            if route == "/api/companion/link":
+                link = self._companion_link()
+                return 200, {
+                    "ok": True,
+                    "link": link.snapshot(),
+                    "packet_audit": link.audit_packet_sizes(),
+                }
+            if route == "/api/panic":
+                return 200, self._panic().snapshot()
             if route == "/api/system":
                 profile = self.profiles.load()
                 first_run = not bool(profile.get("completed"))
@@ -2775,6 +2805,10 @@ class ControlCenterApp:
             "/api/hub/revoke": self._post_hub_revoke,
             "/api/hub/revoke-all": self._post_hub_revoke_all,
             "/api/hub/fleet-wake": self._post_hub_wake,
+            "/api/guided-setup": self._post_guided_setup,
+            "/api/companion/pair": self._post_companion_pair,
+            "/api/companion/link": self._post_companion_link,
+            "/api/panic": self._post_panic,
         }
 
     def _run_post_handler(
@@ -6640,6 +6674,163 @@ class ControlCenterApp:
         return 200, out
 
     # -- hub ------------------------------------------------------------
+    def _guided(self) -> Any:
+        if self._guided_setup is None:
+            self._guided_setup = GuidedSetup(self.root, config=self.config, clock=self.clock)
+        return self._guided_setup
+
+    def _phone_gateway(self) -> Any:
+        if self._companion_gateway is None:
+            self._companion_gateway = PhoneGateway(self.root, self.config)
+        return self._companion_gateway
+
+    def _companion_link(self) -> Any:
+        gateway = self._companion_gateway
+        if gateway is None:
+            gateway = self._phone_gateway()
+        getter = getattr(gateway, "companion_link", None)
+        if callable(getter):
+            link = getter()
+            if link is not None:
+                return link
+        if self._companion_link_instance is None:
+            self._companion_link_instance = CompanionLink(
+                self.root, clock=self.clock
+            )
+        return self._companion_link_instance
+
+    def _post_guided_setup(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"action", "source", "url", "token", "entity_id"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown guided setup field: " + ", ".join(unknown))
+        action = body.get("action")
+        if not isinstance(action, str) or not action.strip():
+            raise RequestError("action is required")
+        action = action.strip()
+        guided = self._guided()
+        if action == "begin":
+            return 200, guided.begin()
+        if action == "show_more":
+            return 200, guided.show_more()
+        if action == "got_it":
+            return 200, guided.got_it()
+        if action == "skip_ahead":
+            return 200, guided.skip_ahead()
+        if action == "source":
+            return 200, guided.choose_source(body.get("source"))
+        if action == "connect":
+            return 200, guided.connect_home_assistant(body.get("url"), body.get("token"))
+        if action == "pick":
+            return 200, guided.pick_sensor(body.get("entity_id"))
+        if action == "pair":
+            return 200, guided.pair()
+        if action == "verify":
+            return 200, guided.verify()
+        if action == "restart":
+            return 200, guided.restart()
+        raise RequestError("unknown guided setup action")
+
+    def _post_companion_pair(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if body:
+            raise RequestError("phone companion pairing takes an empty object")
+        result = self._phone_gateway().pair_companion()
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out["ok"] = True
+        return 200, out
+
+    def _panic(self) -> Any:
+        if self._panic_instance is None:
+            from .panic import PanicSystem
+
+            self._panic_instance = PanicSystem(
+                self.root, self.config, clock=self.clock
+            )
+        return self._panic_instance
+
+    def _post_panic(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        from .panic import PanicError
+
+        try:
+            result = self._panic().handle_action(body)
+        except PanicError as exc:
+            raise RequestError(str(exc)) from None
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out.setdefault("ok", True)
+        return 200, out
+
+    def _post_companion_link(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {
+            "action",
+            "relay",
+            "lan_cidrs",
+            "relay_url",
+            "mode",
+            "lan_up",
+            "relay_up",
+        }
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown companion link field: " + ", ".join(unknown))
+        action = body.get("action")
+        if not isinstance(action, str) or not action.strip():
+            raise RequestError("action is required")
+        action = action.strip()
+        link = self._companion_link()
+        if action == "configure_tunnel":
+            lan_cidrs = body.get("lan_cidrs")
+            if isinstance(lan_cidrs, str):
+                lan_cidrs = [
+                    part.strip() for part in lan_cidrs.split(",") if part.strip()
+                ]
+            result = link.configure_tunnel(
+                body.get("relay"),
+                lan_cidrs=lan_cidrs,
+                relay_url=body.get("relay_url"),
+            )
+            out = dict(result)
+            out["ok"] = True
+            out["link"] = link.snapshot()
+            out["packet_audit"] = link.audit_packet_sizes()
+            return 200, out
+        if action == "wan_mode":
+            result = link.set_wan_mode(body.get("mode"))
+            out = dict(result)
+            out["ok"] = True
+            out["link"] = link.snapshot()
+            out["packet_audit"] = link.audit_packet_sizes()
+            return 200, out
+        if action == "link_pairing":
+            gateway = self._companion_gateway
+            maker = getattr(gateway, "pair_companion_link", None)
+            if callable(maker):
+                pairing = maker(body.get("relay_url"))
+                link = self._companion_link()
+            else:
+                pairing = link.create_pairing(relay_url=body.get("relay_url"))
+            out = dict(pairing)
+            out["ok"] = True
+            out["link"] = link.snapshot()
+            return 200, out
+        if action == "relay_push":
+            result = link.push_outbox()
+            out = dict(result)
+            out["ok"] = True
+            out["link"] = link.snapshot()
+            out["packet_audit"] = link.audit_packet_sizes()
+            return 200, out
+        if action == "link_probe":
+            if "lan_up" not in body or "relay_up" not in body:
+                raise RequestError("lan_up and relay_up are required")
+            result = link.update_reachability(
+                lan_up=body.get("lan_up"), relay_up=body.get("relay_up")
+            )
+            out = dict(result)
+            out["ok"] = True
+            out["packet_audit"] = link.audit_packet_sizes()
+            return 200, out
+        raise RequestError("unknown companion link action")
+
     def _post_hub_pair(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         allowed = {"label"}
         unknown = sorted(set(body) - allowed)

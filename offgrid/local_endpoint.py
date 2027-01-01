@@ -34,6 +34,7 @@ from .providers import MAX_RESPONSE, ProviderError
 LOOPBACK_ENDPOINT_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 MAX_ENDPOINT_LENGTH = 300
 MAX_MODEL_NAME_LENGTH = 160
+MAX_LISTED_MODELS = 200
 DEFAULT_TIMEOUT_SECONDS = 120.0
 DEFAULT_MAX_TOKENS = 1024
 EXTERNAL_MODEL_NOTE = (
@@ -532,6 +533,8 @@ def check_loopback_endpoint(
         models: List[str] = []
         seen_models = set()
         for item in raw_entries:
+            if len(models) >= MAX_LISTED_MODELS:
+                break
             if isinstance(item, dict):
                 name = item.get("id") or item.get("name") or item.get("model")
             else:

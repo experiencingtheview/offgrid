@@ -202,6 +202,136 @@
 					<div class="offgrid-home-recipe-list" id="offgrid-home-recipe-list" aria-live="polite"></div>
 					<p id="offgrid-home-recipe-status" class="offgrid-home-recipe-status" role="status" aria-live="polite" hidden></p>
 				</div>
+				<div id="offgrid-home-packs" class="offgrid-home-packs">
+					<div class="offgrid-home-packs-head">
+						<strong>Off-grid recipe packs</strong>
+						<span>offline guides + rehearsal</span>
+					</div>
+					<p class="offgrid-home-packs-lede">Curated packs for cabins, solar, wells, freezers, generators, leak detection and away mode. Each pack lists prerequisites, safe defaults and explanations, and can be rehearsed offline. Packs are guides and rehearsals; they do not enable automations. A rehearsal never changes Home Assistant. Where a pack recipe matches a fixed Home tab card, <strong>Show fixed Home card</strong> jumps to that card; enabling or removing still happens only on the card.</p>
+					<div id="offgrid-home-pack-list" class="offgrid-home-pack-list" aria-live="polite"></div>
+					<div id="offgrid-home-pack-detail" class="offgrid-home-pack-detail" hidden></div>
+					<p id="offgrid-home-pack-status" class="offgrid-home-recipe-status" role="status" aria-live="polite" hidden></p>
+				</div>
+				<div id="offgrid-panic" class="offgrid-panic">
+					<div class="offgrid-panic-head">
+						<strong>Panic button</strong>
+						<span id="offgrid-panic-status" class="offgrid-panic-status" role="status" aria-live="polite">checking</span>
+					</div>
+					<p class="offgrid-panic-lede">Panic works without internet on the local network and uses the convoy mesh fallback when ready. No weaponized response is supported. OffGrid does not call 911 automatically.</p>
+					<p id="offgrid-panic-message" class="offgrid-panic-message" role="status" aria-live="polite"></p>
+					<div class="offgrid-panic-row">
+						<button id="offgrid-panic-trigger" type="button" class="offgrid-panic-trigger">Trigger panic</button>
+						<label class="offgrid-panic-check"><input id="offgrid-panic-long-press" type="checkbox"> Long press (overrides cooldown)</label>
+						<button id="offgrid-panic-test" type="button" class="offgrid-secondary">Test mode</button>
+						<button id="offgrid-panic-stop-test" type="button" class="offgrid-secondary" hidden>Stop test</button>
+						<button id="offgrid-panic-refresh" type="button" class="offgrid-secondary">Refresh</button>
+					</div>
+					<form id="offgrid-panic-cancel-form" class="offgrid-panic-row">
+						<label>Cancel passphrase <input id="offgrid-panic-cancel-passphrase" type="password" maxlength="120" autocomplete="off" spellcheck="false"></label>
+						<button type="submit">Cancel alert</button>
+						<button id="offgrid-panic-im-ok" type="button" class="offgrid-secondary">I'm OK</button>
+					</form>
+					<p class="offgrid-panic-hint">Cancel needs the owner cancel passphrase. Saying I'm OK never cancels a panic alert. A duress cancel passphrase looks like it cancels, keeps the alert active and escalates it.</p>
+					<form id="offgrid-panic-speech-form" class="offgrid-panic-row">
+						<label>Local spoken phrase <input id="offgrid-panic-speech-text" type="text" maxlength="160" autocomplete="off" spellcheck="false"></label>
+						<button type="submit">Check local phrase</button>
+					</form>
+					<p id="offgrid-panic-speech-note" class="offgrid-panic-hint">Speech is recognized only on the device. No audio leaves it.</p>
+					<div class="offgrid-panic-grid">
+						<section>
+							<h4>Who gets alerted</h4>
+							<ul id="offgrid-panic-who" class="offgrid-panic-list"></ul>
+							<h4>Opt-in volunteers</h4>
+							<ul id="offgrid-panic-volunteers" class="offgrid-panic-list"></ul>
+							<p class="offgrid-panic-hint">Opt-in neighbors from the Neighbor Skill Map. OffGrid does not alert them automatically. Manage consent with <code>offgrid neighbor-skills</code>.</p>
+							<p id="offgrid-panic-emergency" class="offgrid-panic-hint"></p>
+						</section>
+						<section>
+							<h4>Response profiles</h4>
+							<label>Default profile <select id="offgrid-panic-profile"></select></label>
+							<button id="offgrid-panic-profile-use" type="button" class="offgrid-secondary">Use this profile</button>
+							<div id="offgrid-panic-builder">
+								<h4>Build a profile</h4>
+								<label>Profile name <input id="offgrid-panic-profile-name" type="text" maxlength="60" placeholder="Night response" autocomplete="off" spellcheck="false"></label>
+								<div id="offgrid-panic-action-list" class="offgrid-panic-actions"></div>
+								<div class="offgrid-panic-row">
+									<label>Device <input id="offgrid-panic-builder-device" type="text" maxlength="80" autocomplete="off" spellcheck="false"></label>
+									<label>Point <input id="offgrid-panic-builder-point" type="text" maxlength="80" autocomplete="off" spellcheck="false"></label>
+									<label>Value <input id="offgrid-panic-builder-value" type="text" maxlength="80" autocomplete="off" spellcheck="false"></label>
+								</div>
+								<div class="offgrid-panic-row">
+									<label>Go-look target <input id="offgrid-panic-builder-target" type="text" maxlength="80" autocomplete="off" spellcheck="false"></label>
+									<label>Call/text contact <input id="offgrid-panic-builder-contact" type="text" maxlength="60" autocomplete="off" spellcheck="false"></label>
+								</div>
+								<button id="offgrid-panic-save-profile" type="button">Save profile</button>
+								<p class="offgrid-panic-hint">Go-look is simulation only. Existing FAA and human-confirmation gates stay in place. Lock, valve and power actions use the device and point names above, and only run when the home device policy allows them.</p>
+							</div>
+						</section>
+					</div>
+					<details class="offgrid-panic-details">
+						<summary>Plain-language setup wizard</summary>
+						<ol id="offgrid-panic-wizard" class="offgrid-panic-list"></ol>
+						<p id="offgrid-panic-wizard-note" class="offgrid-panic-hint"></p>
+						<button id="offgrid-panic-complete-wizard" type="button" class="offgrid-secondary">Finish setup</button>
+						<h4>Phrases and passphrases</h4>
+						<div class="offgrid-panic-row">
+							<label>Spoken panic phrase <input id="offgrid-panic-panic-phrase" type="password" maxlength="120" autocomplete="off" spellcheck="false"></label>
+							<label>Quiet duress phrase <input id="offgrid-panic-duress-phrase" type="password" maxlength="120" autocomplete="off" spellcheck="false"></label>
+						</div>
+						<div class="offgrid-panic-row">
+							<label>Cancel passphrase <input id="offgrid-panic-set-cancel" type="password" maxlength="120" autocomplete="off" spellcheck="false"></label>
+							<label>Duress cancel passphrase <input id="offgrid-panic-set-duress-cancel" type="password" maxlength="120" autocomplete="off" spellcheck="false"></label>
+						</div>
+						<button id="offgrid-panic-save-setup" type="button">Save phrases</button>
+						<p class="offgrid-panic-hint">Secrets are stored only as salted hashes. Speech is recognized on the device only; no audio leaves it. I'm OK is refused as a cancel passphrase.</p>
+						<h4>Trusted contacts</h4>
+						<div class="offgrid-panic-row">
+							<label>Contact name <input id="offgrid-panic-contact-name" type="text" maxlength="60" autocomplete="off" spellcheck="false"></label>
+							<label>Channel
+								<select id="offgrid-panic-contact-channel">
+									<option value="companion">Phone companion</option>
+									<option value="mesh">Convoy mesh</option>
+									<option value="call_text">Call/text prompt via companion</option>
+								</select>
+							</label>
+							<button id="offgrid-panic-add-contact" type="button" class="offgrid-secondary">Add contact</button>
+						</div>
+						<ul id="offgrid-panic-contacts" class="offgrid-panic-list"></ul>
+						<h4>Pair a Zigbee or BLE button</h4>
+						<div class="offgrid-panic-row">
+							<label>Kind
+								<select id="offgrid-panic-button-kind">
+									<option value="zigbee">Zigbee</option>
+									<option value="ble">Bluetooth LE</option>
+								</select>
+							</label>
+							<label>Button name <input id="offgrid-panic-button-label" type="text" maxlength="60" autocomplete="off" spellcheck="false"></label>
+							<label>Gesture
+								<select id="offgrid-panic-button-gesture">
+									<option value="press">Press</option>
+									<option value="long_press">Long press only</option>
+									<option value="both">Press and long press</option>
+								</select>
+							</label>
+							<button id="offgrid-panic-pair-button" type="button" class="offgrid-secondary">Pair button</button>
+						</div>
+						<ol id="offgrid-panic-button-steps" class="offgrid-panic-list"></ol>
+						<ul id="offgrid-panic-buttons" class="offgrid-panic-list"></ul>
+						<label class="offgrid-panic-check"><input id="offgrid-panic-button-long" type="checkbox"> Simulate a long press for the next button event</label>
+					</details>
+					<details class="offgrid-panic-details">
+						<summary>False alarms and panic audit</summary>
+						<form id="offgrid-panic-false-form" class="offgrid-panic-row">
+							<label>False alarm reason <input id="offgrid-panic-false-reason" type="text" maxlength="160" autocomplete="off" spellcheck="false"></label>
+							<button type="submit" class="offgrid-secondary">Log false alarm</button>
+						</form>
+						<p class="offgrid-panic-hint">Cancel an active alert with the cancel passphrase first. Saying I'm OK never cancels.</p>
+						<ul id="offgrid-panic-false-list" class="offgrid-panic-list"></ul>
+						<h4>Recent panic audit</h4>
+						<p class="offgrid-panic-hint">Hidden duress entries stay off shared screens. The full log is in <code>.offgrid/panic/audit.jsonl</code> and <code>offgrid panic audit</code>.</p>
+						<ul id="offgrid-panic-audit" class="offgrid-panic-list"></ul>
+					</details>
+				</div>
 				<div class="offgrid-home-connect-head">
 					<strong>Connect Home Assistant</strong>
 					<span>needed once</span>

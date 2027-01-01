@@ -25,6 +25,19 @@ from offgrid.wall_lock import WallLockStore
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+def _json_strings(node):
+    """Yield keys and string values from parsed JSON; numbers are skipped."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield key
+            yield from _json_strings(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _json_strings(item)
+    elif isinstance(node, str):
+        yield node
+
+
 class TempRoot(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="offgrid-section-")
@@ -729,7 +742,11 @@ class HubSectionTests(TempRoot):
             self.hub.wake_peer("")
 
     def test_guard_events_and_wall_status_in_overview(self):
-        guard = GuardEventStore(self.root / ".offgrid")
+        # Regression: the guard event time is a live float. A time like
+        # 1798039635.92486 contains the PIN digits "2486" as a substring.
+        guard = GuardEventStore(
+            self.root / ".offgrid", clock=lambda: 1798039635.92486
+        )
         guard.record("paused", "battery 18% < 25%", "hub paused")
         wall = WallLockStore(self.root)
         wall.set_pin("2486")
@@ -742,7 +759,53 @@ class HubSectionTests(TempRoot):
         self.assertEqual(len(overview["guard"]["recent"]), 1)
         self.assertTrue(overview["wall"]["pin_set"])
         self.assertTrue(overview["wall"]["locked"])
-        self.assertNotIn("2486", json.dumps(overview))
+        self.assertEqual(
+            set(overview["wall"]),
+            {"available", "pin_set", "locked", "auto_lock_seconds", "corrupt"},
+        )
+        # Check parsed strings only: the guard event time is a float and the
+        # random hex salt/hash can contain the PIN digits by chance.
+        state = json.loads(Path(wall.path).read_text(encoding="utf-8"))
+        secrets = {state["pin"]["salt"], state["pin"]["hash"]}
+        self.assertIn("2486", json.dumps(overview["guard"]))
+        leaked = [
+            text
+            for text in _json_strings(overview)
+            if "2486" in text and text not in secrets
+        ]
+        self.assertEqual(leaked, [])
+        dumped = json.dumps(overview)
+        self.assertNotIn(state["pin"]["salt"], dumped)
+        self.assertNotIn(state["pin"]["hash"], dumped)
+        self.assertNotIn("pbkdf2", dumped.lower())
+
+    def test_wall_pin_not_exposed_when_guard_timestamp_contains_pin_digits(self):
+        # Regression for the Windows 3.12 CI failure: the guard timestamp
+        # 1798039635.92486 contains the wall PIN "2486". Check the wall
+        # fields, not a raw substring search over unrelated timestamps.
+        guard = GuardEventStore(
+            self.root / ".offgrid", clock=lambda: 1_798_039_635.92486
+        )
+        guard.record("paused", "battery 18% < 25%", "hub paused")
+        wall = WallLockStore(self.root)
+        wall.set_pin("2486")
+        wall.lock()
+        overview = self.hub.overview()
+        self.assertEqual(
+            overview["guard"]["last_event"]["at"], 1_798_039_635.92486
+        )
+        self.assertIn("2486", json.dumps(overview["guard"]))
+        self.assertEqual(
+            overview["wall"],
+            {
+                "available": True,
+                "pin_set": True,
+                "locked": True,
+                "auto_lock_seconds": 0,
+                "corrupt": False,
+            },
+        )
+        self.assertNotIn("2486", json.dumps(overview["wall"]))
         self.assertNotIn("pbkdf2", json.dumps(overview).lower())
 
     def test_guard_overview_keeps_more_than_five_recent_events(self):

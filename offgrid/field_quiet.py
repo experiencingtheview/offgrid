@@ -623,4 +623,3 @@ def handle_cli(args: argparse.Namespace) -> int:
     except OSError as exc:
         print(f"Quiet hours could not finish: {exc}")
         return 2
-

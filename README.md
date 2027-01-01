@@ -1,5 +1,12 @@
 # OffGrid
 
+> **Beta software — use at your own risk.** OffGrid is free and open source
+> (MIT License, see `LICENSE`), and use is subject to our
+> [Terms of Use](TERMS.md). OffGrid is **not** a certified alarm, medical,
+> or emergency system and is never a substitute for listed detectors or 911.
+> Name and logo: see [NOTICE.md](NOTICE.md). Privacy: local-first, no
+> account, no telemetry — your data stays on your hub.
+
 [![Tests](https://site-936361bbc8d4492da54f8727d27c6b06.freebuff.page/badge.svg)](https://site-936361bbc8d4492da54f8727d27c6b06.freebuff.page/status)
 
 **Project homepage:** [site-936361bbc8d4492da54f8727d27c6b06.freebuff.page](https://site-936361bbc8d4492da54f8727d27c6b06.freebuff.page)
@@ -222,7 +229,10 @@ or an environment variable, never a normal argument. See
 [docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md) for the round-two, scavenging and round-five field tools,
 and [docs/REAL_DEVICE_PROOF.md](docs/REAL_DEVICE_PROOF.md) for the phone hub
 real-device checklist, and [docs/PHONE_FIELD_CHECKLIST.md](docs/PHONE_FIELD_CHECKLIST.md)
-for the real-phone Field page checklist. To measure task quality with a real
+for the real-phone Field page checklist, and
+[docs/PHONE_COMPANION.md](docs/PHONE_COMPANION.md) for guided sensor setup, the
+phone companion and the app install checklist, and [docs/PANIC.md](docs/PANIC.md)
+for the local panic button, duress cancel, response profiles and audit log. To measure task quality with a real
 local model, run `python3 scripts/offline_coding_benchmark.py --endpoint
 http://127.0.0.1:8080/v1`; see [docs/CODING_BENCHMARK.md](docs/CODING_BENCHMARK.md).
 
@@ -242,6 +252,7 @@ offgrid update check|apply|rollback PACK       check, verify signature, update, 
 offgrid health [check|record-tests]             one honest 0-100 score and top three fixes
 offgrid digest [show|review|record]             what OffGrid did while you were gone
 offgrid guardian [status|setup|run|override|thresholds|on|off]  freeze and leak alerts, optional valve shutoff
+offgrid panic [status|setup|trigger|speech|cancel|test|audit]  local panic button, duress cancel, profiles and audit log
 offgrid power [add|list|log|status|service|config|autostart|manual-stop]  generator hours, fuel trend, safe autostart
 offgrid voice [status|enable|disable|listen|command|say]  local wake word and five offline voice commands
 offgrid convoy [create|invite|join|status|share|send|inbox|revoke|leave]  paired rigs share alerts and location
@@ -651,6 +662,23 @@ changes since the previous run, plots recent file and lesson counts, and lists
 pending `training:*` lessons with **Accept** and **Reject** buttons. It uses the
 same config file, workspace confinement, command policy and review gate as
 `offgrid training`; the panel is not a bypass.
+**Companion** in Command Center → Hub pairs your main phone over local Wi-Fi
+with a QR code and no account or cloud. The companion page works on the home
+network, keeps the last screen for offline viewing, and adds alerts, Leaving
+and Home modes, a nightly report, talk-to-house commands, and an optional
+Meshtastic fallback through a paired convoy for alerts off the LAN. **System
+& Model → Guided first sensor setup** pairs one sensor step by step in plain
+words, with **Show me more**, **I've got this** and **Skip ahead** controls.
+Both the companion and the Android phone-hub setup page include the
+Meshtastic, MeshCore and ATAK auto-install checklist: one-tap official store
+links, open verification, first-open steps, skips, and honest offline
+deferral. The same Hub card has a **Secure remote link** panel for a
+WireGuard-class encrypted tunnel and sealed alert relay that works behind
+Starlink CGNAT with outbound connections only and no port forwarding, a
+packet-size audit, Starlink Residential or Mini metered WAN plans, and a
+personal phone that is never kiosk-locked or taken over. See
+[docs/PHONE_COMPANION.md](docs/PHONE_COMPANION.md).
+
 For a phone on the same Wi-Fi, open **Phone** in Studio and show the one-time
 QR code. The separate local page has no cloud account, exposes only home status
 and the lights/fans/simple switches you enabled, and is revoked by **Stop phone
@@ -868,6 +896,11 @@ server answers, so a script can wait on it.
 Starting the chat with nothing answering offers this same check instead of
 leaving you with a paragraph of advice; accept and it runs in place. Declining
 prints the three local servers and exits exactly as before.
+
+For a dedicated computer, `offgrid appliance setup` prints a read-only
+first-boot checklist and `offgrid appliance check` reports software health.
+The check uses no network, writes no files and does not test or claim any
+hardware; see [docs/APPLIANCE.md](docs/APPLIANCE.md).
 
 ### Put it on your desktop
 
@@ -1188,6 +1221,7 @@ offgrid run "fix the failing login test"     one-shot team run
 offgrid chat                                 interactive session
 offgrid demo                                 scripted end-to-end demo, no model needed
 offgrid doctor [--strict] [--json]          model setup, hardware and continuity readiness
+offgrid appliance [setup|first-boot|check] [--strict] [--json]  software-only first-boot checklist and health check (no hardware tests)
 offgrid models [list|names|add|remove|rename]   live models or friendly model names
 offgrid agents                               the team roster
 offgrid devices [list|read|set|diagnose]      sensors, gauges, lights and relays

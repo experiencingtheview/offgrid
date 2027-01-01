@@ -3,12 +3,12 @@
 Session logs, memory, security history and connection baselines live under
 ``.offgrid``. On POSIX systems the directory is made ``0700`` and files are
 created or hardened to ``0600``. On Windows, state directories under
-``.offgrid`` get an owner-only DACL through Windows security APIs
+``.offgrid`` get an owner-only DACL rebuilt with the Windows security APIs
 (``GetNamedSecurityInfoW`` and ``SetNamedSecurityInfoW``), and child files
-inherit it. The same owner-only rule can be applied to an existing private
-file or folder, and the previous owner and DACL can be saved and restored for
-a reversible security action. The chmod calls are best-effort on other
-systems.
+inherit it. The same owner-only rule can be applied to an existing
+private file or folder, and the previous owner and DACL can be saved and
+restored for a reversible security action. The chmod calls are best-effort on
+other systems.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ _WINDOWS_LOCK = threading.Lock()
 _WINDOWS_HARDENED: Set[Tuple[str, int, int]] = set()
 _WINDOWS_IDENTITY: Optional[Tuple[Optional[str], Optional[str]]] = None
 _WINDOWS_IDENTITY_LOADED = False
-_WINDOWS_PRIVILEGES_READY = False
+_WINDOWS_TOKEN_OWNER_ALIGNED = False
 
 
 def _harden_private_dir(path: Path) -> None:
@@ -69,6 +69,165 @@ def _run_windows_tool(argv: list, timeout: int = 15) -> Optional[subprocess.Comp
         )
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
+
+
+def _align_windows_token_owner(sid: str) -> None:
+    """Make new objects created by this process default to *sid* as owner.
+
+    An elevated or service process can get a token whose default owner is
+    BUILTIN\\Administrators.  A file written directly into a protected state
+    folder would then be owned by that group, not by the current account.
+    Align the token owner once, best effort, so new private files stay
+    owner-only.
+    """
+    global _WINDOWS_TOKEN_OWNER_ALIGNED
+    if os.name != "nt" or not sid:
+        return
+    with _WINDOWS_LOCK:
+        if _WINDOWS_TOKEN_OWNER_ALIGNED:
+            return
+
+    def _mark_aligned() -> None:
+        global _WINDOWS_TOKEN_OWNER_ALIGNED
+        with _WINDOWS_LOCK:
+            _WINDOWS_TOKEN_OWNER_ALIGNED = True
+
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _Luid(ctypes.Structure):
+            _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+        class _LuidAndAttributes(ctypes.Structure):
+            _fields_ = [("Luid", _Luid), ("Attributes", wintypes.DWORD)]
+
+        class _TokenPrivileges(ctypes.Structure):
+            _fields_ = [
+                ("PrivilegeCount", wintypes.DWORD),
+                ("Privileges", _LuidAndAttributes),
+            ]
+
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        advapi32.ConvertStringSidToSidW.argtypes = [
+            wintypes.LPCWSTR,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        advapi32.ConvertStringSidToSidW.restype = wintypes.BOOL
+        advapi32.ConvertSidToStringSidW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.LPWSTR),
+        ]
+        advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+        advapi32.LookupPrivilegeValueW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            ctypes.POINTER(_Luid),
+        ]
+        advapi32.LookupPrivilegeValueW.restype = wintypes.BOOL
+        advapi32.AdjustTokenPrivileges.argtypes = [
+            wintypes.HANDLE,
+            wintypes.BOOL,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        advapi32.AdjustTokenPrivileges.restype = wintypes.BOOL
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        advapi32.OpenProcessToken.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.HANDLE),
+        ]
+        advapi32.OpenProcessToken.restype = wintypes.BOOL
+        advapi32.GetTokenInformation.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        advapi32.GetTokenInformation.restype = wintypes.BOOL
+        advapi32.SetTokenInformation.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        advapi32.SetTokenInformation.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+        psid = ctypes.c_void_p()
+        if not advapi32.ConvertStringSidToSidW(sid, ctypes.byref(psid)) or not psid.value:
+            return
+        try:
+            token = wintypes.HANDLE()
+            access = 0x0008 | 0x0020 | 0x0080
+            if not advapi32.OpenProcessToken(
+                kernel32.GetCurrentProcess(), access, ctypes.byref(token)
+            ):
+                return
+            try:
+                buffer = ctypes.create_string_buffer(256)
+                needed = wintypes.DWORD()
+                if advapi32.GetTokenInformation(
+                    token, 4, buffer, 256, ctypes.byref(needed)
+                ):
+                    current = ctypes.c_void_p.from_buffer(buffer).value
+                    if current:
+                        text = wintypes.LPWSTR()
+                        if advapi32.ConvertSidToStringSidW(
+                            current, ctypes.byref(text)
+                        ) and text.value:
+                            try:
+                                if text.value.strip().upper() == sid.strip().upper():
+                                    _mark_aligned()
+                                    return
+                            finally:
+                                kernel32.LocalFree(text)
+                enabled = []
+                for name in ("SeRestorePrivilege", "SeTakeOwnershipPrivilege"):
+                    luid = _Luid()
+                    if not advapi32.LookupPrivilegeValueW(None, name, ctypes.byref(luid)):
+                        continue
+                    privileges = _TokenPrivileges()
+                    privileges.PrivilegeCount = 1
+                    privileges.Privileges.Luid = luid
+                    privileges.Privileges.Attributes = 0x00000002
+                    ctypes.set_last_error(0)
+                    adjusted = advapi32.AdjustTokenPrivileges(
+                        token, False, ctypes.byref(privileges), 0, None, None
+                    )
+                    # ERROR_NOT_ALL_ASSIGNED means the privilege was not held.
+                    if adjusted and ctypes.get_last_error() != 1300:
+                        enabled.append(luid)
+                owner_value = ctypes.c_void_p(psid.value)
+                if not advapi32.SetTokenInformation(
+                    token,
+                    4,
+                    ctypes.byref(owner_value),
+                    ctypes.sizeof(ctypes.c_void_p),
+                ):
+                    return
+                _mark_aligned()
+                for luid in enabled:
+                    privileges = _TokenPrivileges()
+                    privileges.PrivilegeCount = 1
+                    privileges.Privileges.Luid = luid
+                    privileges.Privileges.Attributes = 0
+                    advapi32.AdjustTokenPrivileges(
+                        token, False, ctypes.byref(privileges), 0, None, None
+                    )
+            finally:
+                kernel32.CloseHandle(token)
+        finally:
+            kernel32.LocalFree(psid)
+    except Exception:
+        return
 
 
 def _windows_identity() -> Tuple[Optional[str], Optional[str]]:
@@ -146,14 +305,6 @@ def _forget_windows_private(path: Path) -> None:
         _WINDOWS_HARDENED.discard(key)
 
 
-def _is_marked_windows_private(path: Path) -> bool:
-    key = _windows_path_key(path)
-    if key is None:
-        return False
-    with _WINDOWS_LOCK:
-        return key in _WINDOWS_HARDENED
-
-
 def tighten_windows_acl(path: Path, *, verify_first: bool = True) -> bool:
     """Give one existing private file or folder an owner-only Windows DACL.
 
@@ -176,15 +327,15 @@ def tighten_windows_acl(path: Path, *, verify_first: bool = True) -> bool:
     if verify_first and windows_acl_owner_only(path) is True:
         _mark_windows_private(path)
         return True
-    _name, sid = _windows_identity()
-    if not sid:
+    name, sid = _windows_identity()
+    if not name or not sid:
         return False
-    # Removing inherited ACEs alone is not enough. On runner images where the
-    # parent drive has no auto-inherited flag, other accounts can be explicit
-    # ACEs that a simple grant leaves behind. Set the exact DACL through the
-    # Windows security APIs instead so only this account is allowed; this also
-    # gives this account WRITE_OWNER before the owner is changed to it.
-    if not _set_windows_owner_only_dacl(path, sid, stat.S_ISDIR(info.st_mode)):
+    # Do not rely on icacls /reset or /inheritance:r here.  Some Windows images
+    # (including GitHub-hosted runners) copy a parent DACL as explicit ACEs
+    # without the inherited flag, so /reset can copy them back as explicit
+    # entries and /inheritance:r then leaves them in place.  Rebuild a
+    # protected DACL that contains only this account instead.
+    if not _set_windows_owner_only_acl(path, sid, stat.S_ISDIR(info.st_mode)):
         return False
     if windows_acl_owner_only(path) is not True:
         return False
@@ -192,8 +343,73 @@ def tighten_windows_acl(path: Path, *, verify_first: bool = True) -> bool:
     return True
 
 
+def _windows_owner_only_sddl(sid: str, is_directory: bool) -> str:
+    """Return the protected owner-only SDDL for *sid*."""
+    if is_directory:
+        return f"O:{sid}D:P(A;OICI;FA;;;{sid})"
+    return f"O:{sid}D:P(A;;FA;;;{sid})"
+
+
+def _set_windows_owner_only_acl(path: Path, sid: str, is_directory: bool) -> bool:
+    """Replace the owner and DACL with one protected ACE for *sid*."""
+    if os.name != "nt":
+        return False
+    libraries = _windows_security_libraries()
+    if libraries is None:
+        return False
+    ctypes, wintypes, advapi32, kernel32 = libraries
+    sddl = _windows_owner_only_sddl(sid, is_directory)
+    descriptor = ctypes.c_void_p()
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl, 1, ctypes.byref(descriptor), None
+    ):
+        return False
+    try:
+        if not descriptor.value:
+            return False
+        owner = ctypes.c_void_p()
+        owner_defaulted = wintypes.BOOL()
+        if not advapi32.GetSecurityDescriptorOwner(
+            descriptor, ctypes.byref(owner), ctypes.byref(owner_defaulted)
+        ) or not owner.value:
+            return False
+        present = wintypes.BOOL()
+        dacl = ctypes.c_void_p()
+        dacl_defaulted = wintypes.BOOL()
+        if not advapi32.GetSecurityDescriptorDacl(
+            descriptor,
+            ctypes.byref(present),
+            ctypes.byref(dacl),
+            ctypes.byref(dacl_defaulted),
+        ) or not present.value or not dacl.value:
+            return False
+        protection = 0x80000000
+        flags = 0x00000001 | 0x00000004 | protection
+        result = advapi32.SetNamedSecurityInfoW(
+            str(path), 1, flags, owner, None, dacl, None
+        )
+        if result != 0:
+            # A previous owner may be another account.  If this account already
+            # owns the path, setting the DACL alone avoids needing restore
+            # privileges while still removing every extra ACE.
+            current_owner = _windows_owner_sid(path)
+            if (
+                current_owner
+                and current_owner.strip().upper() == sid.strip().upper()
+            ):
+                result = advapi32.SetNamedSecurityInfoW(
+                    str(path), 1, 0x00000004 | protection, None, None, dacl, None
+                )
+        if result == 0:
+            _align_windows_token_owner(sid)
+        return result == 0
+    finally:
+        if descriptor.value:
+            kernel32.LocalFree(descriptor)
+
+
 def _harden_windows_state_dir(path: Path, *, verify_first: bool = False) -> bool:
-    """Best-effort owner-only DACL for one Windows state directory."""
+    """Best-effort owner-only DACL for one Windows state folder or file."""
     if os.name != "nt":
         return False
     path = Path(path)
@@ -206,6 +422,36 @@ def _harden_windows_state_dir(path: Path, *, verify_first: bool = False) -> bool
         if key in _WINDOWS_HARDENED:
             return True
     return tighten_windows_acl(path, verify_first=verify_first)
+
+
+def _windows_is_hardened(path: Path) -> bool:
+    key = _windows_path_key(path)
+    if key is None:
+        return False
+    with _WINDOWS_LOCK:
+        return key in _WINDOWS_HARDENED
+
+
+def _harden_windows_tree(directory: Path) -> None:
+    """Tighten every existing entry below a previously loose state folder."""
+    if _is_windows_link(directory):
+        return
+    try:
+        children = list(directory.iterdir())
+    except OSError:
+        return
+    for child in children:
+        if _is_windows_link(child):
+            continue
+        try:
+            info = child.lstat()
+        except OSError:
+            continue
+        if stat.S_ISDIR(info.st_mode):
+            _harden_windows_state_dir(child, verify_first=True)
+            _harden_windows_tree(child)
+        elif stat.S_ISREG(info.st_mode):
+            _harden_windows_state_dir(child, verify_first=True)
 
 
 def _ensure_windows_state_dir(path: Path, state_root: Path) -> Path:
@@ -221,18 +467,17 @@ def _ensure_windows_state_dir(path: Path, state_root: Path) -> Path:
     except OSError:
         pre_existing = set()
     root_existed = state_root in pre_existing
-    # Create the state root first and protect it, so new child directories
-    # inherit the owner-only ACL instead of getting a protected, permissive
-    # mode-based DACL from mkdir(mode=0o700).
+    root_was_hardened = _windows_is_hardened(state_root)
+    # Create the state root first and protect it before any child exists, so
+    # new children start from the protected owner-only parent.
     state_root.mkdir(parents=True, exist_ok=True)
     root_ok = False
-    root_changed = False
     if state_root.is_dir():
-        root_before = windows_acl_owner_only(state_root) is True
-        root_marked = _is_marked_windows_private(state_root)
         root_ok = _harden_windows_state_dir(state_root, verify_first=root_existed)
-        root_changed = root_ok and not root_before and not root_marked
-    path_changed = False
+        if root_ok and root_existed and not root_was_hardened:
+            # A folder that was loose before may already hold private files
+            # with explicit or inherited grants.  Tighten them too.
+            _harden_windows_tree(state_root)
     if path != state_root:
         path.mkdir(parents=True, exist_ok=True)
         for item in reversed(chain):
@@ -240,203 +485,18 @@ def _ensure_windows_state_dir(path: Path, state_root: Path) -> Path:
                 continue
             if item in pre_existing:
                 if item.is_dir():
-                    before = windows_acl_owner_only(item) is True
-                    marked = _is_marked_windows_private(item)
-                    ok = _harden_windows_state_dir(item, verify_first=True)
-                    if ok and not before and not marked:
-                        path_changed = True
-            elif root_ok and item.is_dir():
-                # New folders can still be owned by Administrators on
-                # elevated Windows runners, so verify and fix each one.
-                tighten_windows_acl(item, verify_first=True)
-    if root_changed:
-        _harden_windows_descendants(state_root)
-    elif path_changed:
-        _harden_windows_descendants(path)
+                    was_hardened = _windows_is_hardened(item)
+                    if (
+                        _harden_windows_state_dir(item, verify_first=True)
+                        and not was_hardened
+                    ):
+                        _harden_windows_tree(item)
+            elif item.is_dir():
+                # Set the owner and ACL on every new folder explicitly.  Do
+                # not depend on inheritance alone: the default owner of a new
+                # object can be an administrator group on elevated accounts.
+                _harden_windows_state_dir(item, verify_first=False)
     return path
-
-
-def _enable_windows_privileges() -> None:
-    """Enable ownership privileges for this process, when the token has them."""
-    global _WINDOWS_PRIVILEGES_READY
-    with _WINDOWS_LOCK:
-        if _WINDOWS_PRIVILEGES_READY:
-            return
-    if os.name != "nt":
-        return
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        class _Luid(ctypes.Structure):
-            _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
-
-        class _LuidAndAttributes(ctypes.Structure):
-            _fields_ = [("Luid", _Luid), ("Attributes", wintypes.DWORD)]
-
-        class _TokenPrivileges(ctypes.Structure):
-            _fields_ = [
-                ("PrivilegeCount", wintypes.DWORD),
-                ("Privileges", _LuidAndAttributes * 1),
-            ]
-
-        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        advapi32.OpenProcessToken.argtypes = [
-            wintypes.HANDLE,
-            wintypes.DWORD,
-            ctypes.POINTER(wintypes.HANDLE),
-        ]
-        advapi32.OpenProcessToken.restype = wintypes.BOOL
-        advapi32.LookupPrivilegeValueW.argtypes = [
-            wintypes.LPCWSTR,
-            wintypes.LPCWSTR,
-            ctypes.POINTER(_Luid),
-        ]
-        advapi32.LookupPrivilegeValueW.restype = wintypes.BOOL
-        advapi32.AdjustTokenPrivileges.argtypes = [
-            wintypes.HANDLE,
-            wintypes.BOOL,
-            ctypes.POINTER(_TokenPrivileges),
-            wintypes.DWORD,
-            ctypes.c_void_p,
-            ctypes.c_void_p,
-        ]
-        advapi32.AdjustTokenPrivileges.restype = wintypes.BOOL
-        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        kernel32.CloseHandle.restype = wintypes.BOOL
-        token = wintypes.HANDLE()
-        if not advapi32.OpenProcessToken(
-            kernel32.GetCurrentProcess(), 0x0020 | 0x0008, ctypes.byref(token)
-        ):
-            return
-        try:
-            for name in ("SeTakeOwnershipPrivilege", "SeRestorePrivilege"):
-                luid = _Luid()
-                if not advapi32.LookupPrivilegeValueW(
-                    None, name, ctypes.byref(luid)
-                ):
-                    continue
-                privileges = _TokenPrivileges()
-                privileges.PrivilegeCount = 1
-                privileges.Privileges[0].Luid = luid
-                privileges.Privileges[0].Attributes = 0x00000002
-                advapi32.AdjustTokenPrivileges(
-                    token, False, ctypes.byref(privileges), 0, None, None
-                )
-        finally:
-            kernel32.CloseHandle(token)
-    except (AttributeError, OSError, ValueError):
-        return
-    with _WINDOWS_LOCK:
-        _WINDOWS_PRIVILEGES_READY = True
-
-
-def _windows_acl_read(path: Path) -> Tuple[Optional[str], Optional[str]]:
-    """Read owner SID and DACL SDDL directly from the Windows API."""
-    libraries = _windows_security_libraries()
-    if libraries is None:
-        return None, None
-    ctypes, wintypes, advapi32, kernel32 = libraries
-    owner_sid = _windows_owner_sid(path)
-    dacl = ctypes.c_void_p()
-    descriptor = ctypes.c_void_p()
-    result = advapi32.GetNamedSecurityInfoW(
-        str(path),
-        1,
-        0x00000004,
-        None,
-        None,
-        ctypes.byref(dacl),
-        None,
-        ctypes.byref(descriptor),
-    )
-    if result != 0 or not descriptor.value:
-        return owner_sid, None
-    try:
-        sddl = None
-        if dacl.value:
-            sddl_text = wintypes.LPWSTR()
-            if advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                descriptor, 1, 0x00000004, ctypes.byref(sddl_text), None
-            ):
-                try:
-                    sddl = ctypes.wstring_at(sddl_text) if sddl_text.value else None
-                finally:
-                    kernel32.LocalFree(sddl_text)
-        return owner_sid, sddl
-    finally:
-        kernel32.LocalFree(descriptor)
-
-
-def _set_windows_owner_only_dacl(path: Path, sid: str, directory: bool) -> bool:
-    """Set one exact protected DACL that allows only *sid*."""
-    if os.name != "nt":
-        return False
-    _enable_windows_privileges()
-    libraries = _windows_security_libraries()
-    if libraries is None:
-        return False
-    ctypes, wintypes, advapi32, kernel32 = libraries
-    ace = f"(A;OICI;FA;;;{sid})" if directory else f"(A;;FA;;;{sid})"
-    sddl = f"O:{sid}D:P" + ace
-    descriptor = ctypes.c_void_p()
-    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        sddl, 1, ctypes.byref(descriptor), None
-    ):
-        return False
-    try:
-        if not descriptor.value:
-            return False
-        owner = ctypes.c_void_p()
-        owner_defaulted = wintypes.BOOL()
-        if not advapi32.GetSecurityDescriptorOwner(
-            descriptor, ctypes.byref(owner), ctypes.byref(owner_defaulted)
-        ):
-            return False
-        present = wintypes.BOOL()
-        dacl = ctypes.c_void_p()
-        defaulted = wintypes.BOOL()
-        if not advapi32.GetSecurityDescriptorDacl(
-            descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)
-        ):
-            return False
-        if not present.value:
-            return False
-        current = _windows_owner_sid(path)
-        if not current or current.strip().upper() != sid.strip().upper():
-            if not owner.value:
-                return False
-            result = advapi32.SetNamedSecurityInfoW(
-                str(path), 1, 0x00000001, owner, None, None, None
-            )
-            if result != 0:
-                return False
-        result = advapi32.SetNamedSecurityInfoW(
-            str(path), 1, 0x00000004 | 0x80000000, None, None, dacl, None
-        )
-        return result == 0
-    finally:
-        if descriptor.value:
-            kernel32.LocalFree(descriptor)
-
-
-def _harden_windows_descendants(root: Path) -> None:
-    """Fix existing state children whose explicit ACEs survived a parent fix."""
-    if os.name != "nt" or _is_windows_link(root) or not root.is_dir():
-        return
-    for directory, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
-        current = Path(directory)
-        dirnames[:] = [
-            name for name in dirnames if not _is_windows_link(current / name)
-        ]
-        for name in list(dirnames) + list(filenames):
-            candidate = current / name
-            if _is_windows_link(candidate):
-                continue
-            if windows_acl_owner_only(candidate) is not True:
-                tighten_windows_acl(candidate, verify_first=True)
 
 
 _SDDL_SID_ALIASES = {
@@ -450,18 +510,18 @@ _SDDL_SID_ALIASES = {
 }
 
 
-def _sddl_trustee_matches(trustee: str, sid: str) -> bool:
-    """Match an SDDL trustee name or alias against a full SID string."""
-    name = trustee.strip().upper()
+def _sddl_trustee_is_account(trustee: str, sid: str) -> bool:
+    """Return True when an SDDL trustee names the account *sid*."""
+    trust = trustee.strip().upper()
     target = sid.strip().upper()
-    if name == target:
+    if trust == target:
         return True
-    if _SDDL_SID_ALIASES.get(name) == target:
+    if _SDDL_SID_ALIASES.get(trust) == target:
         return True
     # Windows renders the machine's built-in accounts with aliases LA/LG.
-    if name == "LA" and target.startswith("S-1-5-21-") and target.endswith("-500"):
+    if trust == "LA" and target.startswith("S-1-5-21-") and target.endswith("-500"):
         return True
-    if name == "LG" and target.startswith("S-1-5-21-") and target.endswith("-501"):
+    if trust == "LG" and target.startswith("S-1-5-21-") and target.endswith("-501"):
         return True
     return False
 
@@ -478,6 +538,7 @@ def _sddl_owner_only(sddl: str, sid: str) -> Optional[bool]:
     aces = _ACE_RE.findall(dacl[start:])
     if not aces:
         return False
+    target = sid.strip().upper()
     allowed = False
     for ace in aces:
         fields = ace.split(";")
@@ -487,7 +548,7 @@ def _sddl_owner_only(sddl: str, sid: str) -> Optional[bool]:
         if ace_type not in ("A", "OA", "D", "OD"):
             return None
         trustee = fields[5].strip().upper()
-        if not _sddl_trustee_matches(trustee, sid):
+        if not _sddl_trustee_is_account(trustee, target):
             return False
         if ace_type in ("A", "OA"):
             allowed = True
@@ -816,6 +877,43 @@ def restore_windows_acl(path: Path, snapshot: Mapping[str, Any]) -> bool:
             kernel32.LocalFree(descriptor)
 
 
+def _windows_acl_read(path: Path) -> Tuple[Optional[str], Optional[str]]:
+    """Read owner SID and DACL SDDL directly from the Windows API."""
+    libraries = _windows_security_libraries()
+    if libraries is None:
+        return None, None
+    ctypes, wintypes, advapi32, kernel32 = libraries
+    owner_sid = _windows_owner_sid(path)
+    dacl = ctypes.c_void_p()
+    descriptor = ctypes.c_void_p()
+    result = advapi32.GetNamedSecurityInfoW(
+        str(path),
+        1,
+        0x00000004,
+        None,
+        None,
+        ctypes.byref(dacl),
+        None,
+        ctypes.byref(descriptor),
+    )
+    if result != 0 or not descriptor.value:
+        return owner_sid, None
+    try:
+        sddl = None
+        if dacl.value:
+            sddl_text = wintypes.LPWSTR()
+            if advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor, 1, 0x00000004, ctypes.byref(sddl_text), None
+            ):
+                try:
+                    sddl = ctypes.wstring_at(sddl_text) if sddl_text.value else None
+                finally:
+                    kernel32.LocalFree(sddl_text)
+        return owner_sid, sddl
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
 def windows_acl_owner_only(path: Path) -> Optional[bool]:
     """Report whether a Windows path is owned and usable only by this user.
 
@@ -869,13 +967,17 @@ def ensure_private_dir(path: Path) -> Path:
 def harden_file(path: Path, mode: int = 0o600) -> None:
     """Make an existing file owner-only on POSIX; ignore unsupported systems.
 
-    On Windows, private files inherit the protected ACL of their ``.offgrid``
-    state directory, so no per-file chmod is needed here.
+    On Windows, private files under ``.offgrid`` get an explicit owner-only
+    owner and DACL instead of relying on inheritance alone.
     """
     if os.name == "nt":
         path = Path(path)
         if _state_root(path) is not None:
-            tighten_windows_acl(path)
+            try:
+                if path.exists() and not _is_windows_link(path):
+                    _harden_windows_state_dir(path, verify_first=False)
+            except OSError:
+                pass
         return
     if os.name != "posix":
         return

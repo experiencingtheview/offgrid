@@ -189,18 +189,16 @@ find .offgrid -type f -exec chmod 600 {} +
 ```
 
 Windows uses ACLs; POSIX mode bits are not the security boundary there.
-OffGrid hardens `.offgrid` with an owner-only DACL through Windows security APIs
-when it creates or uses the state folder, and the Command Center Security check
-reports whether other local accounts still have access.
-
-These are manual recovery steps only. OffGrid does not run `icacls`. If you
-need to fix the folder yourself, reset its permissions, remove inherited
-access, and allow only your account:
-
-```console
-icacls .offgrid /reset
-icacls .offgrid /inheritance:r /grant:r "%USERDOMAIN%\%USERNAME%:(OI)(CI)F"
-```
+OffGrid rebuilds `.offgrid` with a protected owner-only DACL through the
+Windows security APIs (`GetNamedSecurityInfoW` and `SetNamedSecurityInfoW`)
+when it creates or uses the state folder, and the Command Center Security
+check reports whether other local accounts still have access.
+`icacls /reset` alone is not enough on some Windows images because a copied
+parent DACL can stay as explicit entries. These are manual recovery steps
+only: OffGrid sets ACLs through the Windows security APIs, not `icacls`. To
+repair the folder by hand, open its Properties, then Security, then Advanced,
+disable inheritance, remove every entry except your own account, and grant
+your account Full control.
 
 A drive with FAT or exFAT cannot use Windows ACLs, so the Security check warns
 that it could not verify the folder. Keep those drives for file transport, not

@@ -12,6 +12,11 @@ const ASSETS = [
   "/phone/field/field.css",
   "/phone/field/field.js",
   "/phone/field/field-manifest.webmanifest",
+  "/phone/companion/",
+  "/phone/companion/companion.css",
+  "/phone/companion/companion.js",
+  "/phone/companion/companion-link.js",
+  "/phone/companion/companion-manifest.webmanifest",
   "/phone/icon.svg",
   "/phone/icon-192.png",
   "/phone/icon-512.png",
@@ -62,7 +67,7 @@ self.addEventListener("fetch", (event) => {
       })
       .catch(() =>
         caches.match(request).then((hit) =>
-          hit || caches.match(url.pathname.startsWith("/phone/field/") ? "/phone/field/" : "/phone/")
+          hit || caches.match(url.pathname.startsWith("/phone/field/") ? "/phone/field/" : url.pathname.startsWith("/phone/companion/") ? "/phone/companion/" : "/phone/")
         )
       )
   );

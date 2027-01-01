@@ -181,7 +181,10 @@ class EmbeddedRuntimeTests(unittest.TestCase):
         keys = [item["key"] for item in status["models"]]
         self.assertIn("0.5b", keys)
         self.assertNotIn("ollama", json.dumps(status).lower())
-        self.assertNotIn("11434", json.dumps(status))
+        # The log path holds the random temp folder name, whose digits can
+        # contain "11434" by chance. The data fields must not name the port.
+        without_log = {key: value for key, value in status.items() if key != "log"}
+        self.assertNotIn("11434", json.dumps(without_log))
 
     def test_status_hides_unrelated_profile_preferences(self):
         profile = self.profile()

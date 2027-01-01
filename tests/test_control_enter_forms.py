@@ -97,7 +97,7 @@ class ControlCenterEnterFormTests(unittest.TestCase):
             if 'type="submit"' not in body
         )
         self.assertEqual(without_submit, ["backup-form", "backup-schedule-form"])
-        self.assertEqual(len(self.form_blocks), 32)
+        self.assertEqual(len(self.form_blocks), 34)
 
 
 if __name__ == "__main__":

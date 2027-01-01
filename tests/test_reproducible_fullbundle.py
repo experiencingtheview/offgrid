@@ -130,6 +130,74 @@ class FixtureBuildTests(unittest.TestCase):
                 manifest["models"][0]["sha256"], _data_model_hash()
             )
 
+    def test_url_pinned_python_still_runs_the_health_check(self):
+        os_name, arch = fullbundle.platform_key()
+        platform_name = f"{os_name}-{arch}"
+        data = json.loads(INPUTS.read_text(encoding="utf-8"))
+        for role in ("python", "llama"):
+            for entry in data[role].values():
+                if "path" in entry:
+                    entry["path"] = str(ROOT / entry["path"])
+        for entry in data["models"].values():
+            if "path" in entry:
+                entry["path"] = str(ROOT / entry["path"])
+        python_entry = dict(data["python"][platform_name])
+        python_entry.pop("path")
+        python_entry["url"] = "https://example.invalid/" + python_entry["file"]
+        data["python"][platform_name] = python_entry
+
+        real_stage = fullbundle._stage_pinned_input
+
+        def stage(entry, archive):
+            if entry.get("path") is None:
+                archive.parent.mkdir(parents=True, exist_ok=True)
+                archive.write_bytes((FIXTURES / entry["file"]).read_bytes())
+                return
+            real_stage(entry, archive)
+
+        health_calls = []
+
+        def healthy(runtime_root):
+            health_calls.append(runtime_root)
+            return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            manifest_path = tmp_path / "inputs.json"
+            manifest_path.write_text(json.dumps(data), encoding="utf-8")
+            target = tmp_path / "usb"
+            output = StringIO()
+            with patch.dict(
+                os.environ, {"SOURCE_DATE_EPOCH": "1700000000"}, clear=False
+            ), patch.object(
+                fullbundle, "ensure_free_space"
+            ), patch.object(
+                fullbundle, "resolve_llama", side_effect=AssertionError("network")
+            ), patch.object(
+                fullbundle, "resolve_python", side_effect=AssertionError("network")
+            ), patch.object(
+                fullbundle, "resolve_model", side_effect=AssertionError("network")
+            ), patch.object(
+                fullbundle, "download", side_effect=AssertionError("network")
+            ), patch.object(
+                fullbundle, "_stage_pinned_input", side_effect=stage
+            ), patch.object(
+                fullbundle, "_runtime_health_check", side_effect=healthy
+            ):
+                with redirect_stdout(output), redirect_stderr(StringIO()):
+                    code = fullbundle.main(
+                        [
+                            "--target",
+                            str(target),
+                            "--inputs",
+                            str(manifest_path),
+                            "--model",
+                            "fixture",
+                        ]
+                    )
+        self.assertEqual(code, 0, output.getvalue())
+        self.assertEqual(len(health_calls), 1)
+
 
 def _data_model_hash():
     data = json.loads(INPUTS.read_text(encoding="utf-8"))

@@ -16,6 +16,10 @@ concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
 
+# GitHub's hosted arm64 macOS pool often runs out of capacity and cancels
+# queued jobs. Every macOS job below uses the Intel macOS 26 image instead,
+# which is the same macOS release as macos-latest. The matrix display names
+# and existing check names stay the same so required checks do not change.
 jobs:
   test:
     name: Full test suite (Python ${{ matrix.python-version }})
@@ -153,6 +157,8 @@ jobs:
         run: node --test tests/studio_recall_browser.test.mjs
       - name: Run the Studio guides browser test
         run: node --test tests/studio_guides_browser.test.mjs
+      - name: Run the Studio recipe packs browser test
+        run: node --test tests/recipe_packs_browser.test.mjs
       - name: Run the RV hub suite
         working-directory: rv-hub
         # One test file at a time: parallel headless Chrome starts can fail to

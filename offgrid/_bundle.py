@@ -64,6 +64,7 @@ MIN_ASSETS = (
     "docs/RUNTIME_UPDATE.md",
     "docs/CODING_BENCHMARK.md",
     "docs/WHATS_NEW.md",
+    "docs/PANIC.md",
 )
 
 

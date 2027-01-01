@@ -223,7 +223,7 @@ class LearningGameTests(unittest.TestCase):
 
     def test_plan_is_explainable_and_goal_ranked(self):
         self.game.save_profile({"goals": ["water", "survival"], "style": "mixed"})
-        plan = self.game.plan(limit=50)
+        plan = self.game.plan(limit=200)
         self.assertGreaterEqual(len(plan), 30)
         by_id = {row["topic_id"]: row for row in plan}
         water = next(t for t in content.STARTER_TOPICS if t["domain"] == "water")

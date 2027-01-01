@@ -482,7 +482,7 @@ class SourceCardAndQuickStartTests(unittest.TestCase):
             with self.subTest(topic=topic["id"]):
                 cards = curated_sources(topic)
                 self.assertTrue(cards)
-                self.assertLessEqual(len(cards), 5)
+                self.assertLessEqual(len(cards), 6)
                 for card in cards:
                     for key in (
                         "title",
@@ -625,6 +625,1078 @@ class SourceCardAndQuickStartTests(unittest.TestCase):
         self.assertNotIn("bomb", unsafe_region.lower())
         self.assertNotIn("Make a bomb", unsafe_region)
         self.assertEqual(local_context_note({}), local_context_note({}))
+
+
+class CurriculumLadderTests(unittest.TestCase):
+    SAFETY_CRITICAL = {
+        "first_aid",
+        "electrical",
+        "fire",
+        "survival",
+        "mechanical",
+        "water",
+        "food",
+    }
+
+    def test_every_domain_has_full_four_level_ladder(self):
+        from offgrid import learning_curriculum
+
+        for domain in DOMAINS:
+            if domain == "custom":
+                continue
+            with self.subTest(domain=domain):
+                levels = {
+                    topic["ladder_level"]
+                    for topic in STARTER_TOPICS
+                    if topic["domain"] == domain
+                }
+                self.assertEqual(levels, {0, 1, 2, 3})
+        self.assertGreaterEqual(len(STARTER_TOPICS), 84)
+        self.assertEqual(len({t["id"] for t in STARTER_TOPICS}), len(STARTER_TOPICS))
+        ids = [item["id"] for item in learning_curriculum.EXTRA_TOPICS]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(
+            len(STARTER_TOPICS), len(ids) + 35, "added topics must stay additive"
+        )
+
+    def test_ladder_prerequisites_resolve_and_have_no_cycles(self):
+        by_id = {topic["id"]: topic for topic in STARTER_TOPICS}
+        for topic in STARTER_TOPICS:
+            with self.subTest(topic=topic["id"]):
+                cur = topic["curriculum"]
+                self.assertEqual(topic["prerequisites"], cur["prerequisites"])
+                for pre in topic["prerequisites"]:
+                    self.assertIn(pre, by_id)
+                    self.assertLessEqual(
+                        by_id[pre]["ladder_level"], topic["ladder_level"]
+                    )
+
+        visiting = set()
+        done = set()
+
+        def visit(ident):
+            if ident in done:
+                return
+            self.assertNotIn(ident, visiting, f"prerequisite cycle at {ident}")
+            visiting.add(ident)
+            for pre in by_id[ident]["prerequisites"]:
+                visit(pre)
+            visiting.remove(ident)
+            done.add(ident)
+
+        for ident in by_id:
+            visit(ident)
+
+    def test_every_level_has_goal_practice_check_project_and_payoff(self):
+        for topic in STARTER_TOPICS:
+            with self.subTest(topic=topic["id"]):
+                cur = topic["curriculum"]
+                self.assertIn(topic["ladder_level"], (0, 1, 2, 3))
+                self.assertTrue(topic["stage"].startswith(f"Level {topic['ladder_level']}"))
+                self.assertEqual(cur["stage"], topic["ladder_level"])
+                self.assertTrue(cur["level_goal"])
+                self.assertTrue(cur["practice"])
+                self.assertTrue(cur["check"])
+                self.assertTrue(cur["project"])
+                self.assertTrue(cur["next_step"])
+                self.assertIn("you can", cur["payoff"].lower())
+                self.assertGreaterEqual(len(cur["objectives"]), 3)
+                self.assertGreaterEqual(len(cur["review_prompts"]), 2)
+                self.assertEqual(
+                    topic["safety_critical"], topic["domain"] in self.SAFETY_CRITICAL
+                )
+
+    def test_provenance_fields_trace_to_source_cards(self):
+        from offgrid import learning_sources
+
+        for topic in STARTER_TOPICS:
+            with self.subTest(topic=topic["id"]):
+                prov = topic["provenance"]
+                self.assertEqual(prov["standard"], "traceable-source")
+                self.assertTrue(prov["source_ids"])
+                cards = curated_sources(topic)
+                self.assertEqual(prov["source_ids"], [c["id"] for c in cards])
+                for card_id in prov["source_ids"]:
+                    self.assertIn(card_id, learning_sources.SOURCE_BY_ID)
+                    card = learning_sources.SOURCE_BY_ID[card_id]
+                    for key in ("title", "publisher", "edition", "checked_at", "review_at"):
+                        self.assertTrue(card.get(key))
+                    self.assertEqual(prov["checked_at"], card["checked_at"])
+                    self.assertEqual(prov["review_at"], card["review_at"])
+                    self.assertIn(topic["id"], card["topics"])
+
+    def test_custom_topics_are_marked_as_general_guidance(self):
+        custom = make_custom_topic("Rainwater collection", "Collect rain safely.", "water")
+        self.assertEqual(custom["provenance"]["standard"], "general-guidance")
+        self.assertEqual(custom["provenance"]["source_ids"], ["offgrid-practice-scaffold"])
+        self.assertTrue(custom["safety_critical"])
+        self.assertEqual(custom["ladder_level"], 0)
+        self.assertTrue(custom["curriculum"]["next_step"])
+        listed = next(t for t in all_topics([custom]) if t["id"] == custom["id"])
+        self.assertEqual(listed["provenance"]["standard"], "general-guidance")
+
+    def test_lessons_expose_payoff_review_prompts_and_provenance(self):
+        for topic in STARTER_TOPICS:
+            with self.subTest(topic=topic["id"]):
+                cards = curated_sources(topic)
+                card_ids = [card["id"] for card in cards]
+                for lesson in (fallback_lesson(topic), quick_start_lesson(topic)):
+                    self.assertTrue(lesson["payoff"])
+                    self.assertGreaterEqual(len(lesson["review_prompts"]), 2)
+                    self.assertEqual(lesson["ladder_level"], topic["ladder_level"])
+                    self.assertEqual(lesson["stage"], topic["stage"])
+                    self.assertEqual(lesson["source_ids"], card_ids)
+                    self.assertEqual(lesson["provenance"]["standard"], "traceable-source")
+                    self.assertEqual(lesson["provenance"]["source_ids"], card_ids)
+                    self.assertGreaterEqual(len(lesson["objectives"]), 3)
+                    for step in lesson["steps"]:
+                        self.assertEqual(step.get("source_ids"), card_ids)
+
+    def test_safety_critical_domains_carry_stop_and_get_help_lines(self):
+        banned = (
+            "touch the live wire",
+            "open the breaker panel",
+            "strip the live wire",
+            "eat the mushroom",
+            "make a bomb",
+            "gunpowder",
+        )
+        for topic in STARTER_TOPICS:
+            if not topic["safety_critical"]:
+                continue
+            with self.subTest(topic=topic["id"]):
+                lesson = fallback_lesson(topic)
+                safety = " ".join(lesson["safety"] + lesson["field_task"]["safety"]).lower()
+                self.assertIn("stop and get help", safety)
+                self.assertTrue("emergency" in safety or "qualified" in safety)
+                blob = repr(lesson).lower()
+                for phrase in banned:
+                    self.assertNotIn(phrase, blob)
+        self.assertIn("educational practice", " ".join(fallback_lesson(STARTER_TOPICS[0])["safety"]).lower())
+
+    def test_no_placeholder_text_in_catalog_or_lessons(self):
+        markers = (
+            "lorem ipsum",
+            "todo",
+            "tbd",
+            "placeholder",
+            "coming soon",
+            "sample text",
+            "insert here",
+            "xxx",
+        )
+        for topic in STARTER_TOPICS:
+            with self.subTest(topic=topic["id"]):
+                blob = (
+                    repr(topic)
+                    + repr(content._TOPIC_LESSONS[topic["id"]])
+                    + repr(content._FIELD_TASKS[topic["id"]])
+                    + repr(fallback_lesson(topic))
+                    + repr(quick_start_lesson(topic))
+                ).lower()
+                for marker in markers:
+                    self.assertNotIn(marker, blob, f"{topic['id']} has {marker!r}")
+
+    def test_added_topics_have_hooks_field_tasks_and_glossary(self):
+        from offgrid import learning_content, learning_sources
+
+        new_ids = {topic["id"] for topic in learning_content._curriculum.EXTRA_TOPICS}
+        self.assertEqual(len(new_ids), 82)
+        for topic_id in sorted(new_ids):
+            with self.subTest(topic=topic_id):
+                topic = topic_by_id(topic_id)
+                self.assertIsNotNone(topic)
+                lesson = fallback_lesson(topic)
+                self.assertTrue(lesson["hook"])
+                self.assertGreaterEqual(len(lesson["field_task"]["steps"]), 3)
+                self.assertTrue(lesson["field_task"]["tools"])
+                labels = learning_sources.TOPIC_GLOSSARY.get(topic_id) or []
+                self.assertGreaterEqual(len(labels), 3)
+                for label in labels:
+                    self.assertIn(label.casefold(), learning_sources.GLOSSARY_BY_TERM)
+                self.assertNotIn("stop rule", labels)
+                self.assertNotIn(topic["title"], labels)
+
+
+
+class SurvivalStudyGuideTests(unittest.TestCase):
+    SURVIVAL_IDS = (
+        "survival-priorities",
+        "survival-first-five-minutes",
+        "survival-signaling",
+        "survival-shelter-emergency",
+        "survival-water-finding",
+        "survival-fire-basics",
+        "survival-clothing-layering",
+        "survival-tools-knife-safety",
+        "survival-exposure-protection",
+        "survival-navigation-route",
+        "survival-weather-awareness",
+        "survival-food-foraging-limits",
+        "survival-hygiene-sanitation",
+        "survival-first-aid-response",
+        "survival-vehicle-breakdown",
+        "survival-group-drill",
+        "survival-kits-and-checklists",
+        "survival-vehicle-rv-safety",
+        "survival-study-capstone",
+    )
+    PLACEHOLDERS = (
+        "lorem ipsum",
+        "todo",
+        "tbd",
+        "placeholder",
+        "coming soon",
+        "sample text",
+        "insert here",
+        "xxx",
+    )
+
+    def test_survival_is_a_flagship_ladder_with_clear_prerequisites(self):
+        survival = [t for t in STARTER_TOPICS if t["domain"] == "survival"]
+        ids = {t["id"] for t in survival}
+        self.assertEqual(ids, set(self.SURVIVAL_IDS))
+        self.assertEqual({t["ladder_level"] for t in survival}, {0, 1, 2, 3})
+        by_level = {
+            level: sorted(t["id"] for t in survival if t["ladder_level"] == level)
+            for level in range(4)
+        }
+        self.assertEqual(by_level[0], ["survival-first-five-minutes", "survival-priorities"])
+        self.assertGreaterEqual(len(by_level[1]), 5)
+        self.assertGreaterEqual(len(by_level[2]), 4)
+        self.assertGreaterEqual(len(by_level[3]), 3)
+        by_id = {t["id"]: t for t in STARTER_TOPICS}
+        for topic in survival:
+            with self.subTest(topic=topic["id"]):
+                if topic["id"] != "survival-priorities":
+                    self.assertTrue(topic["prerequisites"])
+                for pre in topic["prerequisites"]:
+                    self.assertIn(pre, by_id)
+                    self.assertLessEqual(by_id[pre]["ladder_level"], topic["ladder_level"])
+                self.assertTrue(topic["curriculum"]["next_step"].startswith("Next:"))
+                self.assertIn("you can", topic["curriculum"]["payoff"].lower())
+
+    def test_every_survival_topic_has_a_complete_study_guide(self):
+        from offgrid import learning_sources
+
+        for topic_id in self.SURVIVAL_IDS:
+            with self.subTest(topic=topic_id):
+                topic = topic_by_id(topic_id)
+                guide = topic["study_guide"]
+                self.assertEqual(guide["topic_id"], topic_id)
+                self.assertEqual(guide["level"], topic["ladder_level"])
+                self.assertEqual(guide["stage"], topic["stage"])
+                self.assertGreaterEqual(len(guide["objectives"]), 3)
+                self.assertGreaterEqual(len(guide["overview"]), 2)
+                for paragraph in guide["overview"]:
+                    self.assertGreater(len(paragraph.split()), 15)
+                self.assertGreaterEqual(len(guide["key_terms"]), 3)
+                for entry in guide["key_terms"]:
+                    self.assertTrue(entry["term"])
+                    self.assertGreater(len(entry["definition"].split()), 5)
+                self.assertGreaterEqual(len(guide["recall"]), 4)
+                for pair in guide["recall"]:
+                    self.assertTrue(pair["question"].endswith("?"))
+                    self.assertTrue(pair["answer"])
+                scenario = guide["scenario"]
+                self.assertTrue(scenario["prompt"])
+                self.assertTrue(scenario["answer"])
+                self.assertTrue(scenario["explanation"])
+                self.assertGreaterEqual(len(guide["common_mistakes"]), 3)
+                self.assertGreaterEqual(len(guide["summary_checklist"]), 4)
+                drill = guide["drill"]
+                self.assertTrue(drill["title"])
+                self.assertGreaterEqual(len(drill["steps"]), 3)
+                self.assertGreaterEqual(len(drill["tools"]), 2)
+                self.assertGreaterEqual(len(guide["spaced_review"]), 2)
+                self.assertIn("you can", guide["payoff"].lower())
+                self.assertTrue(guide["source_ids"])
+                self.assertEqual(guide["provenance"]["standard"], "traceable-source")
+                self.assertEqual(guide["provenance"]["source_ids"], guide["source_ids"])
+                for card_id in guide["source_ids"]:
+                    self.assertIn(card_id, learning_sources.SOURCE_BY_ID)
+                self.assertTrue(guide["safety"])
+                self.assertIn("stop and get help", " ".join(guide["safety"]).lower())
+
+    def test_survival_lessons_and_quick_starts_expose_the_study_guide(self):
+        for topic_id in self.SURVIVAL_IDS:
+            with self.subTest(topic=topic_id):
+                topic = topic_by_id(topic_id)
+                for lesson in (fallback_lesson(topic), quick_start_lesson(topic)):
+                    guide = lesson["study_guide"]
+                    self.assertEqual(guide["topic_id"], topic_id)
+                    self.assertGreaterEqual(len(guide["recall"]), 4)
+                    self.assertEqual(guide["source_ids"], lesson["source_ids"])
+
+    def test_survival_level_self_tests_cover_every_level_with_payoffs(self):
+        from offgrid.learning_content import survival_level_self_tests
+
+        tests = survival_level_self_tests()
+        self.assertEqual([item["level"] for item in tests], [0, 1, 2, 3])
+        covered = set()
+        for item in tests:
+            with self.subTest(level=item["level"]):
+                self.assertTrue(item["title"])
+                self.assertGreaterEqual(len(item["questions"]), 4)
+                for pair in item["questions"]:
+                    self.assertTrue(pair["question"].endswith("?"))
+                    self.assertTrue(pair["answer"])
+                self.assertTrue(item["task"])
+                self.assertIn("you can", item["payoff"].lower())
+                self.assertTrue(item["topics"])
+                for topic_id in item["topics"]:
+                    self.assertEqual(topic_by_id(topic_id)["ladder_level"], item["level"])
+                    covered.add(topic_id)
+        self.assertEqual(covered, set(self.SURVIVAL_IDS))
+        copies = survival_level_self_tests()
+        copies[0]["title"] = "changed"
+        self.assertNotEqual(survival_level_self_tests()[0]["title"], "changed")
+
+    def test_survival_study_guides_have_no_placeholders_and_no_risky_procedures(self):
+        from offgrid.learning_content import survival_study_guide
+
+        banned = (
+            "eat the mushroom",
+            "touch the live wire",
+            "open the breaker panel",
+            "make a bomb",
+            "gunpowder",
+            "chest compressions",
+            "tourniquet",
+            "dose of",
+            "milligrams",
+        )
+        for topic_id in self.SURVIVAL_IDS:
+            with self.subTest(topic=topic_id):
+                guide = survival_study_guide(topic_id)
+                self.assertIsNotNone(guide)
+                blob = repr(guide).lower()
+                for marker in self.PLACEHOLDERS:
+                    self.assertNotIn(marker, blob, f"{topic_id} has {marker!r}")
+                for phrase in banned:
+                    self.assertNotIn(phrase, blob, f"{topic_id} has {phrase!r}")
+        self.assertIsNone(survival_study_guide("coding-first-steps"))
+        self.assertEqual(survival_study_guide("survival-priorities"), survival_study_guide("survival-priorities"))
+
+    def test_survival_source_cards_cover_core_curriculum(self):
+        from offgrid import learning_sources
+
+        expected = {
+            "fs-lost",
+            "ready-plan",
+            "nps-navigation",
+            "ready-shelter",
+            "nws-safety",
+            "cpsc-co",
+            "cdc-healthy-water",
+            "who-water",
+            "ready-kit",
+            "smokey-campfire",
+            "usfa-prevention",
+            "nfpa-home",
+            "fema-winter",
+            "osha-hand-tools",
+            "extension-cooperative",
+            "usgs-maps",
+            "nwr-weather-radio",
+            "noaa-jetstream",
+            "fsis-food-safety",
+            "cdc-food-safety",
+            "msu-foraging",
+            "lnt-waste",
+            "cdc-preparedness",
+            "medlineplus-first-aid",
+            "nhs-first-aid",
+            "redcross-prepare",
+            "ready-car",
+            "perc-propane",
+            "osu-rule-of-threes",
+            "usaf-rule-of-threes",
+        }
+        used = set()
+        for topic_id in self.SURVIVAL_IDS:
+            used.update(topic_by_id(topic_id)["provenance"]["source_ids"])
+        self.assertTrue(expected <= used, sorted(expected - used))
+
+
+
+class ScavengingRecyclingTests(unittest.TestCase):
+    TARGET_DOMAINS = (
+        "scavenging",
+        "repair",
+        "mechanical",
+        "electrical",
+        "shelter",
+        "survival",
+    )
+    SCAVENGING_IDS = (
+        "scavenging-safe-salvage",
+        "scavenging-identify-materials",
+        "recycling-reduce-reuse-recycle",
+        "scavenging-material-sorting",
+        "scavenging-clean-decontaminate",
+        "scavenging-test-before-reuse",
+        "scavenging-sort-and-store",
+        "scavenging-hazard-walkaway",
+        "scavenging-tool-and-fastener-rescue",
+        "scavenging-hazard-batteries",
+        "scavenging-hazard-capacitors-refrigerants",
+        "scavenging-hazard-building-materials",
+        "scavenging-hazard-chemicals-tanks-mold",
+        "scavenging-hazard-e-waste",
+        "scavenging-reuse-pathways",
+        "recycling-disposal-right-answer",
+        "scavenging-upcycling-project",
+        "scavenging-upcycle-plan",
+        "scavenging-recycling-capstone",
+    )
+    REPAIR_IDS = (
+        "repair-decision",
+        "repair-troubleshooting",
+        "repair-parts-manuals",
+        "repair-maintenance-log",
+        "repair-cords-and-casings",
+    )
+    HAZARD_KEYS = (
+        "lithium_batteries",
+        "capacitors",
+        "refrigerants",
+        "lead_paint",
+        "asbestos",
+        "fuel_chemical_containers",
+        "pressurized_tanks",
+        "mold",
+        "e_waste",
+    )
+    NEW_TOPIC_IDS = (
+        "scavenging-identify-materials",
+        "recycling-reduce-reuse-recycle",
+        "scavenging-clean-decontaminate",
+        "scavenging-test-before-reuse",
+        "scavenging-sort-and-store",
+        "scavenging-hazard-walkaway",
+        "repair-cords-and-casings",
+        "scavenging-hazard-batteries",
+        "scavenging-hazard-capacitors-refrigerants",
+        "scavenging-hazard-building-materials",
+        "scavenging-hazard-chemicals-tanks-mold",
+        "scavenging-hazard-e-waste",
+        "scavenging-reuse-pathways",
+        "recycling-disposal-right-answer",
+        "scavenging-upcycle-plan",
+        "scavenging-recycling-capstone",
+    )
+    PLACEHOLDERS = (
+        "lorem ipsum",
+        "todo",
+        "tbd",
+        "placeholder",
+        "coming soon",
+        "sample text",
+        "insert here",
+        "xxx",
+    )
+
+    def test_scavenging_and_recycling_is_a_full_four_level_ladder(self):
+        scavenging = [t for t in STARTER_TOPICS if t["domain"] == "scavenging"]
+        repair = [t for t in STARTER_TOPICS if t["domain"] == "repair"]
+        self.assertEqual({t["id"] for t in scavenging}, set(self.SCAVENGING_IDS))
+        self.assertEqual({t["id"] for t in repair}, set(self.REPAIR_IDS))
+        self.assertEqual({t["ladder_level"] for t in scavenging}, {0, 1, 2, 3})
+        self.assertEqual({t["ladder_level"] for t in repair}, {0, 1, 2, 3})
+        by_level = {
+            level: {t["id"] for t in scavenging if t["ladder_level"] == level}
+            for level in range(4)
+        }
+        self.assertGreaterEqual(len(by_level[0]), 3)
+        self.assertGreaterEqual(len(by_level[1]), 5)
+        self.assertGreaterEqual(len(by_level[2]), 7)
+        self.assertGreaterEqual(len(by_level[3]), 3)
+        by_id = {t["id"]: t for t in STARTER_TOPICS}
+        for topic in scavenging + repair:
+            with self.subTest(topic=topic["id"]):
+                self.assertTrue(topic["curriculum"]["next_step"].startswith("Next:"))
+                self.assertIn("you can", topic["curriculum"]["payoff"].lower())
+                if topic["id"] not in ("scavenging-safe-salvage", "scavenging-identify-materials", "recycling-reduce-reuse-recycle", "repair-decision"):
+                    self.assertTrue(topic["prerequisites"])
+                for pre in topic["prerequisites"]:
+                    self.assertIn(pre, by_id)
+                    self.assertLessEqual(by_id[pre]["ladder_level"], topic["ladder_level"])
+        for topic_id in self.NEW_TOPIC_IDS:
+            with self.subTest(new_topic=topic_id):
+                self.assertIsNotNone(topic_by_id(topic_id))
+                lesson = fallback_lesson(topic_by_id(topic_id))
+                self.assertTrue(lesson["hook"])
+                self.assertGreaterEqual(len(lesson["field_task"]["steps"]), 3)
+                self.assertGreaterEqual(len(lesson["field_task"]["tools"]), 2)
+
+    def test_every_scavenging_and_repair_topic_has_a_complete_study_guide(self):
+        for topic_id in self.SCAVENGING_IDS + self.REPAIR_IDS:
+            with self.subTest(topic=topic_id):
+                topic = topic_by_id(topic_id)
+                guide = topic["study_guide"]
+                self.assertEqual(guide["topic_id"], topic_id)
+                self.assertEqual(guide["level"], topic["ladder_level"])
+                self.assertEqual(guide["stage"], topic["stage"])
+                self.assertGreaterEqual(len(guide["objectives"]), 3)
+                self.assertGreaterEqual(len(guide["overview"]), 2)
+                for paragraph in guide["overview"]:
+                    self.assertGreater(len(paragraph.split()), 15)
+                self.assertGreaterEqual(len(guide["key_terms"]), 3)
+                for entry in guide["key_terms"]:
+                    self.assertTrue(entry["term"])
+                    self.assertGreater(len(entry["definition"].split()), 5)
+                self.assertGreaterEqual(len(guide["recall"]), 4)
+                for pair in guide["recall"]:
+                    self.assertTrue(pair["question"].endswith("?"))
+                    self.assertTrue(pair["answer"])
+                scenario = guide["scenario"]
+                self.assertTrue(scenario["prompt"])
+                self.assertTrue(scenario["answer"])
+                self.assertTrue(scenario["explanation"])
+                if topic_id in self.SCAVENGING_IDS:
+                    self.assertIn("reuse", scenario["prompt"].lower())
+                    self.assertIn("recycle", scenario["prompt"].lower())
+                    self.assertIn("walk away", scenario["prompt"].lower())
+                self.assertGreaterEqual(len(guide["common_mistakes"]), 3)
+                self.assertGreaterEqual(len(guide["summary_checklist"]), 4)
+                drill = guide["drill"]
+                self.assertTrue(drill["title"])
+                self.assertGreaterEqual(len(drill["steps"]), 3)
+                self.assertGreaterEqual(len(drill["tools"]), 2)
+                self.assertGreaterEqual(len(guide["spaced_review"]), 2)
+                self.assertIn("you can", guide["payoff"].lower())
+                self.assertTrue(guide["source_ids"])
+                self.assertEqual(guide["provenance"]["standard"], "traceable-source")
+                self.assertEqual(guide["provenance"]["source_ids"], guide["source_ids"])
+                self.assertEqual(guide["safety_explanation"], topic["safety_explanation"])
+                self.assertTrue(guide["safety"])
+
+    def test_safety_explanations_cover_target_domains_and_lessons(self):
+        checked = 0
+        for topic in STARTER_TOPICS:
+            if topic["domain"] not in self.TARGET_DOMAINS:
+                continue
+            with self.subTest(topic=topic["id"]):
+                checked += 1
+                explanation = topic["safety_explanation"]
+                self.assertEqual(set(explanation), {"hazard", "recognize", "safe_path", "stop_line"})
+                for key, value in explanation.items():
+                    self.assertGreater(len(value.split()), 5, f"{topic['id']} {key} too short")
+                for lesson in (fallback_lesson(topic), quick_start_lesson(topic)):
+                    self.assertEqual(lesson["safety_explanation"], explanation)
+                if topic["domain"] in ("scavenging", "repair"):
+                    self.assertIn("stop", explanation["stop_line"].lower())
+        self.assertGreaterEqual(checked, 55)
+
+    def test_hazard_guides_cover_nine_hazards_with_verified_sources(self):
+        from offgrid import learning_sources
+        from offgrid.learning_content import recycling_hazard_guides
+
+        guides = recycling_hazard_guides()
+        self.assertEqual(set(guides), set(self.HAZARD_KEYS))
+        for key, guide in guides.items():
+            with self.subTest(hazard=key):
+                self.assertEqual(guide["id"], key)
+                self.assertTrue(guide["title"])
+                for field in ("hazard", "recognize", "safe_path", "stop_line"):
+                    self.assertGreater(len(guide[field].split()), 8)
+                self.assertTrue(guide["source_ids"])
+                for card_id in guide["source_ids"]:
+                    self.assertIn(card_id, learning_sources.SOURCE_BY_ID)
+                    card = learning_sources.SOURCE_BY_ID[card_id]
+                    self.assertEqual(card["checked_at"], learning_sources.CHECKED_AT)
+                    self.assertTrue(card["url"].startswith("https://"))
+        copies = recycling_hazard_guides()
+        copies["mold"]["hazard"] = "changed"
+        self.assertNotEqual(recycling_hazard_guides()["mold"]["hazard"], "changed")
+
+    def test_scavenging_level_self_tests_cover_every_level_and_topic(self):
+        from offgrid.learning_content import scavenging_level_self_tests
+
+        tests = scavenging_level_self_tests()
+        self.assertEqual([item["level"] for item in tests], [0, 1, 2, 3])
+        covered = set()
+        for item in tests:
+            with self.subTest(level=item["level"]):
+                self.assertTrue(item["title"])
+                self.assertGreaterEqual(len(item["questions"]), 4)
+                for pair in item["questions"]:
+                    self.assertTrue(pair["question"].endswith("?"))
+                    self.assertTrue(pair["answer"])
+                self.assertTrue(item["task"])
+                self.assertIn("you can", item["payoff"].lower())
+                self.assertTrue(item["topics"])
+                for topic_id in item["topics"]:
+                    self.assertEqual(topic_by_id(topic_id)["ladder_level"], item["level"])
+                    covered.add(topic_id)
+        self.assertEqual(covered, set(self.SCAVENGING_IDS))
+
+    def test_recycling_content_has_no_placeholders_or_unsafe_instructions(self):
+        from offgrid import learning_content as content
+        from offgrid.learning_content import scavenging_study_guide
+
+        banned = (
+            "eat the mushroom",
+            "make a bomb",
+            "strip the live wire",
+            "open the breaker panel",
+            "smash the crt",
+            "cut the refrigerant line",
+            "burn the e-waste",
+        )
+        for topic_id in self.SCAVENGING_IDS + self.REPAIR_IDS:
+            with self.subTest(topic=topic_id):
+                topic = topic_by_id(topic_id)
+                guide = scavenging_study_guide(topic_id)
+                self.assertIsNotNone(guide)
+                blob = (
+                    repr(topic)
+                    + repr(content._TOPIC_LESSONS[topic_id])
+                    + repr(content._FIELD_TASKS[topic_id])
+                    + repr(fallback_lesson(topic))
+                    + repr(quick_start_lesson(topic))
+                    + repr(guide)
+                ).lower()
+                for marker in self.PLACEHOLDERS:
+                    self.assertNotIn(marker, blob, f"{topic_id} has {marker!r}")
+                for phrase in banned:
+                    self.assertNotIn(phrase, blob, f"{topic_id} has {phrase!r}")
+        self.assertIsNone(scavenging_study_guide("coding-first-steps"))
+
+    def test_lessons_have_no_double_punctuation(self):
+        import re as _re
+
+        bad = _re.compile(r"\?\?|\?\.|!\.|\.\?|:\?")
+
+        def strings(value):
+            if isinstance(value, dict):
+                for item in value.values():
+                    yield from strings(item)
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    yield from strings(item)
+            elif isinstance(value, str):
+                yield value
+
+        for topic in STARTER_TOPICS:
+            with self.subTest(topic=topic["id"]):
+                for lesson in (fallback_lesson(topic), quick_start_lesson(topic)):
+                    for text in strings(lesson):
+                        self.assertIsNone(bad.search(text), text)
+
+    def test_scavenging_and_repair_topics_have_stop_safety(self):
+        for topic_id in self.SCAVENGING_IDS + self.REPAIR_IDS:
+            with self.subTest(topic=topic_id):
+                topic = topic_by_id(topic_id)
+                safety = [str(item) for item in (topic.get("safety") or [])]
+                self.assertTrue(safety)
+                self.assertTrue(any("stop" in line.lower() for line in safety))
+                guide = topic["study_guide"]
+                guide_safety = [str(item) for item in (guide.get("safety") or [])]
+                self.assertTrue(any("stop" in line.lower() for line in guide_safety))
+
+    def test_study_guide_recall_questions_are_unique(self):
+        import collections
+
+        questions = collections.defaultdict(list)
+        for topic in STARTER_TOPICS:
+            guide = topic.get("study_guide")
+            if not guide:
+                continue
+            for pair in guide.get("recall") or []:
+                questions[str(pair.get("question") or "").strip().casefold()].append(
+                    topic["id"]
+                )
+        duplicates = {q: ids for q, ids in questions.items() if len(ids) > 1}
+        self.assertEqual(duplicates, {})
+
+    def test_scavenging_source_cards_cover_hazards_and_recycling(self):
+        from offgrid import learning_sources
+
+        expected = {
+            "epa-recycling-right",
+            "epa-waste-hierarchy",
+            "epa-recycling-faq",
+            "epa-li-ion-batteries",
+            "epa-damaged-batteries",
+            "epa-electronics-recycling",
+            "epa-crts",
+            "osha-stored-energy",
+            "osha-lockout-tagout",
+            "epa-section608-venting",
+            "epa-appliance-disposal",
+            "epa-lead-safe-diy",
+            "epa-asbestos-home",
+            "epa-household-hazardous-waste",
+            "perc-propane-cylinders",
+            "ecfr-173-301",
+            "epa-mold-cleanup",
+            "cdc-mold-cleanup",
+            "cdc-bleach-safety",
+            "cpsc-extension-cords",
+        }
+        self.assertTrue(expected <= set(learning_sources.SOURCE_BY_ID))
+        used = set()
+        for topic_id in self.SCAVENGING_IDS + self.REPAIR_IDS:
+            used.update(topic_by_id(topic_id)["provenance"]["source_ids"])
+        self.assertTrue(expected <= used, sorted(expected - used))
+
+
+class LegacySafetyExplanationTests(unittest.TestCase):
+    TARGET_DOMAINS = (
+        "coding",
+        "water",
+        "fire",
+        "first_aid",
+        "energy",
+        "agriculture",
+        "food",
+        "navigation",
+        "radio",
+        "toolcraft",
+        "animal_care",
+        "textiles",
+        "weather",
+        "planning",
+        "security",
+    )
+
+    def test_older_topics_have_four_part_safety_and_stop_line(self):
+        checked = 0
+        for topic in STARTER_TOPICS:
+            if topic["domain"] not in self.TARGET_DOMAINS:
+                continue
+            with self.subTest(topic=topic["id"]):
+                checked += 1
+                explanation = topic["safety_explanation"]
+                self.assertEqual(
+                    set(explanation), {"hazard", "recognize", "safe_path", "stop_line"}
+                )
+                for key, value in explanation.items():
+                    self.assertGreater(
+                        len(value.split()), 5, f"{topic['id']} {key} too short"
+                    )
+                self.assertIn("stop", explanation["stop_line"].lower())
+                safety = [str(item) for item in (topic.get("safety") or [])]
+                self.assertTrue(safety)
+                self.assertTrue(any("stop" in line.lower() for line in safety))
+                for lesson in (fallback_lesson(topic), quick_start_lesson(topic)):
+                    self.assertEqual(lesson["safety_explanation"], explanation)
+        self.assertEqual(checked, 62)
+        missing = [
+            topic["id"] for topic in STARTER_TOPICS if not topic.get("safety_explanation")
+        ]
+        self.assertEqual(missing, [])
+
+
+class NonUSSourceCardTests(unittest.TestCase):
+    NON_US_CARD_IDS = (
+        "nhs-first-aid",
+        "who-water",
+        "uk-fire-safety-home",
+        "hse-work-equipment",
+        "think-cycle-safety",
+        "ncsc-top-tips",
+        "fsa-food-safety-home",
+        "rhs-composting",
+        "rhs-crop-rotation",
+        "metoffice-weather-warnings",
+        "uk-prepare-emergencies",
+        "uk-caring-for-pets",
+        "ofcom-amateur-radio",
+        "esf-extension-leads",
+        "recyclenow-recycling",
+        "rhs-gardening-advice",
+        "mrew-stay-safe",
+        "fsa-safe-foraging",
+        "nhs-hand-hygiene",
+        "metoffice-cold-weather-driving",
+    )
+    REQUIRED_TOPIC_CARDS = {
+        "first-aid-basics": "nhs-first-aid",
+        "water-purification": "who-water",
+        "fire-safety": "uk-fire-safety-home",
+        "mechanical-tool-safety": "hse-work-equipment",
+        "mechanical-bicycle": "think-cycle-safety",
+        "security-digital-privacy": "ncsc-top-tips",
+        "food-preservation": "fsa-food-safety-home",
+        "agriculture-composting": "rhs-composting",
+        "agriculture-crop-rotation": "rhs-crop-rotation",
+        "weather-reading": "metoffice-weather-warnings",
+        "planning-emergency": "uk-prepare-emergencies",
+        "animal-care-basics": "uk-caring-for-pets",
+        "radio-basics": "ofcom-amateur-radio",
+        "electrical-safety": "esf-extension-leads",
+    }
+
+    def test_non_us_source_cards_are_verified_and_used(self):
+        from offgrid import learning_sources
+
+        for card_id in self.NON_US_CARD_IDS:
+            with self.subTest(card=card_id):
+                self.assertIn(card_id, learning_sources.SOURCE_BY_ID)
+                card = learning_sources.SOURCE_BY_ID[card_id]
+                self.assertTrue(card["url"].startswith("https://"))
+                for key in (
+                    "title",
+                    "publisher",
+                    "detail",
+                    "section",
+                    "edition",
+                    "license",
+                    "attribution",
+                    "checked_at",
+                    "review_at",
+                    "local_note",
+                ):
+                    self.assertTrue(card.get(key), f"{card_id} {key}")
+                self.assertIn("local", card["local_note"].lower())
+                host = card["url"].split("/")[2].lower()
+                self.assertFalse(host.endswith(".gov"), f"{card_id} uses a U.S. .gov host")
+        for topic_id, card_id in self.REQUIRED_TOPIC_CARDS.items():
+            with self.subTest(topic=topic_id):
+                ids = [card["id"] for card in curated_sources(topic_by_id(topic_id))]
+                self.assertIn(card_id, ids)
+                self.assertTrue(topic_by_id(topic_id)["provenance"]["source_ids"])
+
+
+class RegionLabelAndPartnerSourceTests(unittest.TestCase):
+    def test_every_source_card_has_region_labels(self):
+        from offgrid import learning_sources
+
+        for card in learning_sources.all_source_cards():
+            with self.subTest(card=card["id"]):
+                self.assertIn("region", card)
+                self.assertIn("us_only", card)
+                self.assertIn("region_label", card)
+                if card["region"] == "U.S.":
+                    self.assertTrue(card["us_only"])
+                    self.assertEqual(card["region_label"], "U.S.-only")
+                else:
+                    self.assertFalse(card["us_only"])
+
+    def test_us_only_facts_are_region_labeled(self):
+        import offgrid.learning_sources as ls
+        from offgrid import learning_content as content
+
+        blob = repr(content.STARTER_TOPICS) + repr(content._TOPIC_LESSONS) + repr(content._FIELD_TASKS)
+        self.assertNotIn("supplier or 911", blob)
+        self.assertNotIn("or 911 from", blob)
+
+    def test_survival_topics_have_non_us_partner(self):
+        from offgrid import learning_sources
+        from offgrid.learning_content import STARTER_TOPICS
+
+        non_us = {
+            card["id"] for card in learning_sources.all_source_cards()
+            if card["region"] != "U.S."
+        }
+        for topic in STARTER_TOPICS:
+            if topic["domain"] != "survival":
+                continue
+            with self.subTest(topic=topic["id"]):
+                ids = set(topic["provenance"]["source_ids"])
+                self.assertTrue(ids & non_us, f"{topic['id']} has no non-U.S. partner")
+
+    def test_recycling_and_extension_partner_cards_are_used(self):
+        from offgrid.learning_content import topic_by_id
+
+        recycling = topic_by_id("recycling-reduce-reuse-recycle")
+        self.assertIn("recyclenow-recycling", recycling["provenance"]["source_ids"])
+        soil = topic_by_id("agriculture-soil-basics")
+        self.assertIn("rhs-gardening-advice", soil["provenance"]["source_ids"])
+
+    def test_region_labeled_source_card_example(self):
+        from offgrid import learning_sources
+
+        card = learning_sources.SOURCE_BY_ID["epa-recycling-right"]
+        self.assertEqual(card["region"], "U.S.")
+        self.assertTrue(card["us_only"])
+        partner = learning_sources.SOURCE_BY_ID["recyclenow-recycling"]
+        self.assertEqual(partner["region"], "United Kingdom")
+        self.assertFalse(partner["us_only"])
+
+
+class CoreStudyGuideTests(unittest.TestCase):
+    CORE_DOMAINS = (
+        "coding",
+        "water",
+        "shelter",
+        "fire",
+        "first_aid",
+        "mechanical",
+        "electrical",
+        "energy",
+        "agriculture",
+        "food",
+        "navigation",
+        "radio",
+        "toolcraft",
+        "animal_care",
+        "textiles",
+        "weather",
+        "security",
+        "planning",
+    )
+    PLACEHOLDERS = (
+        "lorem ipsum",
+        "todo",
+        "tbd",
+        "placeholder",
+        "coming soon",
+        "sample text",
+        "insert here",
+        "xxx",
+    )
+
+    def _core_ids(self):
+        return [
+            topic["id"]
+            for topic in STARTER_TOPICS
+            if topic["domain"] not in ("survival", "scavenging", "repair")
+        ]
+
+    def test_every_core_topic_has_a_complete_study_guide(self):
+        from offgrid import learning_sources
+
+        ids = self._core_ids()
+        self.assertEqual(len(ids), 74)
+        self.assertTrue({t["domain"] for t in STARTER_TOPICS} >= set(self.CORE_DOMAINS))
+        for topic_id in ids:
+            with self.subTest(topic=topic_id):
+                topic = topic_by_id(topic_id)
+                guide = topic["study_guide"]
+                self.assertEqual(guide["topic_id"], topic_id)
+                self.assertEqual(guide["level"], topic["ladder_level"])
+                self.assertEqual(guide["stage"], topic["stage"])
+                self.assertGreaterEqual(len(guide["objectives"]), 3)
+                self.assertGreaterEqual(len(guide["overview"]), 2)
+                for paragraph in guide["overview"]:
+                    self.assertGreater(len(paragraph.split()), 15)
+                self.assertGreaterEqual(len(guide["key_terms"]), 3)
+                for entry in guide["key_terms"]:
+                    self.assertTrue(entry["term"])
+                    self.assertGreater(len(entry["definition"].split()), 5)
+                self.assertGreaterEqual(len(guide["recall"]), 4)
+                for pair in guide["recall"]:
+                    self.assertTrue(pair["question"].endswith("?"))
+                    self.assertTrue(pair["answer"])
+                scenario = guide["scenario"]
+                self.assertTrue(scenario["prompt"])
+                self.assertTrue(scenario["answer"])
+                self.assertTrue(scenario["explanation"])
+                self.assertGreaterEqual(len(guide["common_mistakes"]), 3)
+                self.assertGreaterEqual(len(guide["summary_checklist"]), 4)
+                drill = guide["drill"]
+                self.assertTrue(drill["title"])
+                self.assertGreaterEqual(len(drill["steps"]), 3)
+                self.assertGreaterEqual(len(drill["tools"]), 2)
+                self.assertGreaterEqual(len(guide["spaced_review"]), 2)
+                self.assertIn("you can", guide["payoff"].lower())
+                self.assertTrue(guide["source_ids"])
+                self.assertEqual(guide["provenance"]["standard"], "traceable-source")
+                self.assertEqual(guide["provenance"]["source_ids"], guide["source_ids"])
+                for card_id in guide["source_ids"]:
+                    self.assertIn(card_id, learning_sources.SOURCE_BY_ID)
+                self.assertEqual(guide["safety_explanation"], topic["safety_explanation"])
+                self.assertEqual(
+                    set(guide["safety_explanation"]),
+                    {"hazard", "recognize", "safe_path", "stop_line"},
+                )
+                self.assertTrue(guide["safety"])
+                self.assertTrue(
+                    any("stop" in line.lower() for line in guide["safety"])
+                )
+                self.assertIn(
+                    "stop",
+                    " ".join(guide["safety"]).lower(),
+                    f"{topic_id} has no stop line in guide safety",
+                )
+
+    def test_core_lessons_and_quick_starts_expose_the_study_guide(self):
+        for topic_id in self._core_ids():
+            with self.subTest(topic=topic_id):
+                topic = topic_by_id(topic_id)
+                for lesson in (fallback_lesson(topic), quick_start_lesson(topic)):
+                    guide = lesson["study_guide"]
+                    self.assertEqual(guide["topic_id"], topic_id)
+                    self.assertGreaterEqual(len(guide["recall"]), 4)
+                    self.assertEqual(guide["source_ids"], topic["provenance"]["source_ids"])
+
+    def test_core_level_self_tests_cover_every_level_with_payoffs(self):
+        from offgrid.learning_content import core_level_self_tests
+
+        tests = core_level_self_tests()
+        self.assertEqual([item["level"] for item in tests], [0, 1, 2, 3])
+        covered = set()
+        for item in tests:
+            with self.subTest(level=item["level"]):
+                self.assertTrue(item["title"])
+                self.assertGreaterEqual(len(item["questions"]), 4)
+                for pair in item["questions"]:
+                    self.assertTrue(pair["question"].endswith("?"))
+                    self.assertTrue(pair["answer"])
+                self.assertTrue(item["task"])
+                self.assertIn("you can", item["payoff"].lower())
+                self.assertTrue(item["topics"])
+                for topic_id in item["topics"]:
+                    self.assertEqual(topic_by_id(topic_id)["ladder_level"], item["level"])
+                    covered.add(topic_id)
+        self.assertEqual(covered, set(self._core_ids()))
+        copies = core_level_self_tests()
+        copies[0]["title"] = "changed"
+        self.assertNotEqual(core_level_self_tests()[0]["title"], "changed")
+
+    def test_core_study_guides_have_no_placeholders_or_double_punctuation(self):
+        import re as _re
+
+        from offgrid.learning_content import core_study_guide
+
+        banned = (
+            "eat the mushroom",
+            "make a bomb",
+            "strip the live wire",
+            "open the breaker panel",
+            "chest compressions",
+            "tourniquet",
+            "dose of",
+            "milligrams",
+        )
+        bad = _re.compile(r"\?\?|\?\.|!\.|\.\?|:\?")
+
+        def strings(value):
+            if isinstance(value, dict):
+                for item in value.values():
+                    yield from strings(item)
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    yield from strings(item)
+            elif isinstance(value, str):
+                yield value
+
+        for topic_id in self._core_ids():
+            with self.subTest(topic=topic_id):
+                guide = core_study_guide(topic_id)
+                self.assertIsNotNone(guide)
+                blob = repr(guide).lower()
+                for marker in self.PLACEHOLDERS:
+                    self.assertNotIn(marker, blob, f"{topic_id} has {marker!r}")
+                for phrase in banned:
+                    self.assertNotIn(phrase, blob, f"{topic_id} has {phrase!r}")
+                for text in strings(guide):
+                    self.assertIsNone(bad.search(text), text)
+        self.assertIsNone(core_study_guide("survival-priorities"))
+        self.assertIsNone(core_study_guide("scavenging-safe-salvage"))
+        self.assertEqual(
+            core_study_guide("coding-first-steps"),
+            core_study_guide("coding-first-steps"),
+        )
+
+    def test_all_catalog_topics_have_a_study_guide(self):
+        missing = [t["id"] for t in STARTER_TOPICS if not t.get("study_guide")]
+        self.assertEqual(missing, [])
+        self.assertEqual(len(STARTER_TOPICS), 117)
 
 
 if __name__ == "__main__":

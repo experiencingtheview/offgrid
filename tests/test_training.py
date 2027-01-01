@@ -986,7 +986,7 @@ class TrainingSuiteTests(unittest.TestCase):
             lockf=mock.Mock(side_effect=OSError(errno.EAGAIN, "lock busy")),
         )
         with mock.patch.object(
-            training_module, "_lock_families_shared", return_value=True
+            training_module.sys, "platform", "darwin"
         ), mock.patch.object(training_module, "_fcntl", fake):
             report = self.suite().run_once(learn=False)
         self.assertTrue(report.healthy, report.as_dict())
@@ -1004,7 +1004,7 @@ class TrainingSuiteTests(unittest.TestCase):
             lockf=mock.Mock(),
         )
         with mock.patch.object(
-            training_module, "_lock_families_shared", return_value=False
+            training_module.sys, "platform", "linux"
         ), mock.patch.object(training_module, "_fcntl", fake):
             lock = TrainingLock(self.suite().paths.lock)
             lock.acquire("test run")

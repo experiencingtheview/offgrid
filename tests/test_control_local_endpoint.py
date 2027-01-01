@@ -431,6 +431,17 @@ class LoopbackServerTests(unittest.TestCase):
             _model_suggestions(["muse-glimmer-1.5:latest"], "muse-glimmer-1.5:q4"),
         )
 
+    def test_check_endpoint_bounds_listed_model_count(self) -> None:
+        entries = [{"id": "good-model"}, {"id": 17}, {"id": "  "}]
+        entries.extend({"id": f"filler-{index}"} for index in range(300))
+        self.server.model_entries = entries
+        info = check_loopback_endpoint(self.base, "good-model", timeout=5)
+        self.assertTrue(info["ok"])
+        self.assertTrue(info["model_found"])
+        self.assertLessEqual(info["model_count"], 200)
+        self.assertIn("good-model", info["models"])
+        self.assertNotIn("filler-299", info["models"])
+
     def test_check_endpoint_filters_unsafe_and_oversized_model_names(self) -> None:
         self.server.model_entries = [
             {"id": "good-model"},
@@ -795,6 +806,35 @@ class ControlCenterLocalEndpointTests(FollowupCase):
         self.assertIn("non-loopback", cached["local_endpoint_error"])
         resolver.assert_not_called()
         clear_local_endpoint_status_cache()
+
+    def test_config_error_cache_is_bounded_and_drops_expired_entries(self) -> None:
+        from offgrid import control_local_model as local_model
+
+        clear_local_endpoint_status_cache()
+        self.addCleanup(clear_local_endpoint_status_cache)
+        for index in range(local_model._CONFIG_ERROR_CACHE_LIMIT + 10):
+            error = local_model.local_endpoint_config_error(
+                {
+                    "local_endpoint_enabled": True,
+                    "local_endpoint_url": f"http://localhost:{70000 + index}/v1",
+                    "local_endpoint_model": "",
+                }
+            )
+            self.assertTrue(error)
+        self.assertLessEqual(
+            len(local_model._config_error_cache),
+            local_model._CONFIG_ERROR_CACHE_LIMIT,
+        )
+        stale_key = ("http://localhost:1/v1", "")
+        local_model._config_error_cache[stale_key] = (0.0, "expired")
+        local_model.local_endpoint_config_error(
+            {
+                "local_endpoint_enabled": True,
+                "local_endpoint_url": "http://localhost:70100/v1",
+                "local_endpoint_model": "",
+            }
+        )
+        self.assertNotIn(stale_key, local_model._config_error_cache)
 
     def test_endpoint_failures_and_source_changes_are_logged_redacted(self) -> None:
         status, data = _post(

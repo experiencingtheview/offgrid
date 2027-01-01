@@ -556,6 +556,11 @@ def _model_files(config: Any, workspace: Path) -> List[Path]:
     return found
 
 
+def local_model_files(config: Any, workspace: Path) -> List[Path]:
+    """Return non-empty local model files found for this workspace."""
+    return _model_files(config, workspace)
+
+
 def _model_for_backup(config: Any, workspace: Path) -> Optional[Path]:
     """Pick one real model file; prefer the configured file when it exists."""
     configured = getattr(config, "model", "")

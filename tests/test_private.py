@@ -9,6 +9,7 @@ from unittest import mock
 from offgrid.memory import MemoryStore
 from offgrid.private import (
     _sddl_owner_only,
+    _windows_owner_only_sddl,
     _windows_identity,
     _windows_owner_sid,
     append_private_text,
@@ -35,6 +36,30 @@ def _grant_everyone(path: Path, *, directory: bool = True) -> None:
         timeout=15,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
+
+
+class WindowsOwnerOnlySddlTests(unittest.TestCase):
+    def test_sddl_owner_only_accepts_local_administrator_alias(self):
+        sddl = "D:P(A;OICI;FA;;;LA)"
+        self.assertIs(_sddl_owner_only(sddl, "S-1-5-21-1-2-3-500"), True)
+        self.assertIs(_sddl_owner_only(sddl, "S-1-5-21-1-2-3-1001"), False)
+
+    def test_owner_only_sddl_is_protected_and_names_only_the_account_sid(self):
+        sid = "S-1-5-21-1-2-3-1001"
+        directory = _windows_owner_only_sddl(sid, True)
+        self.assertEqual(
+            directory,
+            "O:S-1-5-21-1-2-3-1001D:P(A;OICI;FA;;;S-1-5-21-1-2-3-1001)",
+        )
+        file_acl = _windows_owner_only_sddl(sid, False)
+        self.assertEqual(
+            file_acl,
+            "O:S-1-5-21-1-2-3-1001D:P(A;;FA;;;S-1-5-21-1-2-3-1001)",
+        )
+        for sddl in (directory, file_acl):
+            self.assertIn("D:P", sddl)
+            self.assertNotIn("S-1-1-0", sddl)
+            self.assertNotIn("S-1-5-32", sddl)
 
 
 @unittest.skipUnless(os.name == "posix", "POSIX permissions only")

@@ -50,6 +50,58 @@
   const homeSuccess = document.getElementById("offgrid-home-success");
   const homeRecipeList = document.getElementById("offgrid-home-recipe-list");
   const homeRecipeStatus = document.getElementById("offgrid-home-recipe-status");
+  const homePackList = document.getElementById("offgrid-home-pack-list");
+  const homePackDetail = document.getElementById("offgrid-home-pack-detail");
+  const homePackStatus = document.getElementById("offgrid-home-pack-status");
+  const panicStatus = document.getElementById("offgrid-panic-status");
+  const panicMessage = document.getElementById("offgrid-panic-message");
+  const panicTrigger = document.getElementById("offgrid-panic-trigger");
+  const panicLongPress = document.getElementById("offgrid-panic-long-press");
+  const panicTest = document.getElementById("offgrid-panic-test");
+  const panicStopTest = document.getElementById("offgrid-panic-stop-test");
+  const panicRefresh = document.getElementById("offgrid-panic-refresh");
+  const panicCancelForm = document.getElementById("offgrid-panic-cancel-form");
+  const panicCancelPassphrase = document.getElementById("offgrid-panic-cancel-passphrase");
+  const panicImOk = document.getElementById("offgrid-panic-im-ok");
+  const panicSpeechForm = document.getElementById("offgrid-panic-speech-form");
+  const panicSpeechText = document.getElementById("offgrid-panic-speech-text");
+  const panicSpeechNote = document.getElementById("offgrid-panic-speech-note");
+  const panicWho = document.getElementById("offgrid-panic-who");
+  const panicVolunteers = document.getElementById("offgrid-panic-volunteers");
+  const panicEmergency = document.getElementById("offgrid-panic-emergency");
+  const panicProfile = document.getElementById("offgrid-panic-profile");
+  const panicProfileUse = document.getElementById("offgrid-panic-profile-use");
+  const panicProfileName = document.getElementById("offgrid-panic-profile-name");
+  const panicActionList = document.getElementById("offgrid-panic-action-list");
+  const panicBuilderDevice = document.getElementById("offgrid-panic-builder-device");
+  const panicBuilderPoint = document.getElementById("offgrid-panic-builder-point");
+  const panicBuilderValue = document.getElementById("offgrid-panic-builder-value");
+  const panicBuilderTarget = document.getElementById("offgrid-panic-builder-target");
+  const panicBuilderContact = document.getElementById("offgrid-panic-builder-contact");
+  const panicSaveProfile = document.getElementById("offgrid-panic-save-profile");
+  const panicWizard = document.getElementById("offgrid-panic-wizard");
+  const panicWizardNote = document.getElementById("offgrid-panic-wizard-note");
+  const panicCompleteWizard = document.getElementById("offgrid-panic-complete-wizard");
+  const panicSetPanic = document.getElementById("offgrid-panic-panic-phrase");
+  const panicSetDuress = document.getElementById("offgrid-panic-duress-phrase");
+  const panicSetCancel = document.getElementById("offgrid-panic-set-cancel");
+  const panicSetDuressCancel = document.getElementById("offgrid-panic-set-duress-cancel");
+  const panicSaveSetup = document.getElementById("offgrid-panic-save-setup");
+  const panicContactName = document.getElementById("offgrid-panic-contact-name");
+  const panicContactChannel = document.getElementById("offgrid-panic-contact-channel");
+  const panicAddContact = document.getElementById("offgrid-panic-add-contact");
+  const panicContacts = document.getElementById("offgrid-panic-contacts");
+  const panicButtonKind = document.getElementById("offgrid-panic-button-kind");
+  const panicButtonLabel = document.getElementById("offgrid-panic-button-label");
+  const panicButtonGesture = document.getElementById("offgrid-panic-button-gesture");
+  const panicPairButton = document.getElementById("offgrid-panic-pair-button");
+  const panicButtonSteps = document.getElementById("offgrid-panic-button-steps");
+  const panicButtons = document.getElementById("offgrid-panic-buttons");
+  const panicButtonLong = document.getElementById("offgrid-panic-button-long");
+  const panicFalseForm = document.getElementById("offgrid-panic-false-form");
+  const panicFalseReason = document.getElementById("offgrid-panic-false-reason");
+  const panicFalseList = document.getElementById("offgrid-panic-false-list");
+  const panicAudit = document.getElementById("offgrid-panic-audit");
 
   const phonePanel = document.getElementById("offgrid-phone");
   const phoneToggle = document.getElementById("offgrid-phone-toggle");
@@ -152,6 +204,8 @@
   let trainingState = null;
   let pendingHome = null;
   let phoneExpiryTimer = null;
+  let homePacks = [];
+  let activePackId = "";
 
   const setLoading = (loading) => {
     if (loadingState === loading) return;
@@ -801,6 +855,304 @@
     setText(button, home && entity ? "Enable in " + home : "Choose home and entity");
   };
 
+  const setPackStatus = (message, isError) => {
+    if (!homePackStatus) return;
+    setText(homePackStatus, message || "");
+    homePackStatus.className = "offgrid-home-recipe-status" +
+      (isError ? " offgrid-home-recipe-error" : "");
+    if (message) homePackStatus.removeAttribute("hidden");
+    else homePackStatus.setAttribute("hidden", "");
+  };
+
+  const renderHomePackList = (packs) => {
+    homePacks = Array.isArray(packs) ? packs : [];
+    if (!homePackList) return;
+    if (!homePacks.length) {
+      homePackList.innerHTML =
+        '<p class="offgrid-home-recipe-empty">Recipe packs are unavailable right now.</p>';
+      return;
+    }
+    homePackList.innerHTML = homePacks.map((pack) => {
+      const id = pack && pack.id ? String(pack.id) : "";
+      const title = pack.title || id || "Recipe pack";
+      const summary = pack.summary || "";
+      const recipes = Array.isArray(pack.recipes) ? pack.recipes.length : 0;
+      const active = Boolean(activePackId) && activePackId === id;
+      return '<article class="offgrid-pack-card' +
+        (active ? " offgrid-pack-card-active" : "") +
+        '" data-pack="' + escape(id) + '">' +
+        '<div class="offgrid-pack-card-head"><strong>' + escape(title) +
+        '</strong><span>' + escape(recipes + " recipe" + (recipes === 1 ? "" : "s")) +
+        '</span></div>' +
+        '<p>' + escape(summary) + "</p>" +
+        '<button type="button" class="offgrid-secondary" data-pack-open="' +
+        escape(id) + '">' + (active ? "Showing pack" : "Open pack") +
+        "</button></article>";
+    }).join("");
+  };
+
+  const renderPackDetail = (pack) => {
+    if (!homePackDetail || !pack) return;
+    const title = pack.title || pack.id || "Recipe pack";
+    const subtitle = pack.subtitle || "";
+    const prereqs = Array.isArray(pack.prerequisites) ? pack.prerequisites : [];
+    const defaults = Array.isArray(pack.safe_defaults) ? pack.safe_defaults : [];
+    const recipes = Array.isArray(pack.recipes) ? pack.recipes : [];
+    const rehearsal = pack.rehearsal && typeof pack.rehearsal === "object"
+      ? pack.rehearsal
+      : {};
+    const inputs = Array.isArray(rehearsal.inputs) ? rehearsal.inputs : [];
+    const prereqMarkup = prereqs.map((item) =>
+      '<li><strong>' + escape(item.label || item.id || "Prerequisite") +
+      '</strong><span class="offgrid-pack-tag">' +
+      (item.required ? "required" : "optional") + "</span>" +
+      (item.detail ? '<p>' + escape(item.detail) + "</p>" : "") + "</li>"
+    ).join("");
+    const defaultMarkup = defaults.map((item) =>
+      '<li><strong>' + escape(item.label || item.id || "Default") +
+      "</strong>: " + escape(item.value || "") +
+      (item.why ? '<p>' + escape(item.why) + "</p>" : "") + "</li>"
+    ).join("");
+    const recipeMarkup = recipes.map((item) => {
+      const fixedRecipe = item.fixed_recipe ? String(item.fixed_recipe) : "";
+      const fixedMarkup = fixedRecipe
+        ? '<div class="offgrid-pack-fixed">' +
+          "<p>This outcome matches the fixed Home tab card. Use the Enable or Remove button on that card; the pack never writes.</p>" +
+          '<button type="button" class="offgrid-secondary" data-pack-fixed-card="' +
+          escape(fixedRecipe) + '">Show fixed Home card</button></div>'
+        : "";
+      return '<div class="offgrid-pack-recipe"><strong>' +
+        escape(item.title || item.id || "Recipe") + "</strong>" +
+        (item.trigger ? '<p>When: ' + escape(item.trigger) + "</p>" : "") +
+        (item.action ? '<p>Then: ' + escape(item.action) + "</p>" : "") +
+        (item.explanation ? '<p>' + escape(item.explanation) + "</p>" : "") +
+        fixedMarkup + "</div>";
+    }).join("");
+    const inputMarkup = inputs.map((input) => {
+      const key = String(input.key || "");
+      const label = input.label || key;
+      const unit = input.unit ? " (" + input.unit + ")" : "";
+      const note = input.note ? "<small>" + escape(input.note) + "</small>" : "";
+      if (input.kind === "bool") {
+        return '<label class="offgrid-pack-check"><input type="checkbox" data-pack-input="' +
+          escape(key) + '" data-pack-kind="bool"' +
+          (input.default ? " checked" : "") + "><span>" + escape(label) +
+          "</span></label>" + note;
+      }
+      return '<label class="offgrid-pack-field"><span>' +
+        escape(label + unit) +
+        '</span><input type="number" data-pack-input="' + escape(key) +
+        '" data-pack-kind="number" value="' + escape(String(input.default)) +
+        '" min="' + escape(String(input.min)) + '" max="' +
+        escape(String(input.max)) + '" step="' +
+        escape(String(input.step || 1)) + '"></label>' + note;
+    }).join("");
+    homePackDetail.innerHTML =
+      '<div class="offgrid-pack-detail-head"><div><strong>' + escape(title) +
+      '</strong><span>' + escape(subtitle) + "</span></div>" +
+      '<button type="button" class="offgrid-secondary" data-pack-close>Close</button></div>' +
+      '<p class="offgrid-pack-explain">' + escape(pack.explanation || "") + "</p>" +
+      '<p class="offgrid-pack-explain">Offline guide and rehearsal only. This pack does not enable automations; the fixed Home tab cards are the only automations OffGrid writes. A fixed card button only jumps to that existing card.</p>' +
+      '<section><h4>Prerequisites</h4><ul class="offgrid-pack-list">' +
+      prereqMarkup + "</ul></section>" +
+      '<section><h4>Safe defaults</h4><ul class="offgrid-pack-list">' +
+      defaultMarkup + "</ul></section>" +
+      '<section><h4>Recipes</h4><div class="offgrid-pack-recipes">' +
+      recipeMarkup + "</div></section>" +
+      '<section class="offgrid-pack-rehearsal"><h4>Rehearsal — ' +
+      escape(rehearsal.title || "Rehearsal") + "</h4>" +
+      '<p>' + escape(rehearsal.intro || "") + "</p>" +
+      '<div class="offgrid-pack-inputs">' + inputMarkup + "</div>" +
+      '<div class="offgrid-pack-actions"><button type="button" data-pack-rehearse>Run rehearsal</button></div>' +
+      '<div class="offgrid-pack-result" data-pack-result aria-live="polite"></div></section>';
+    homePackDetail.removeAttribute("hidden");
+  };
+
+  const openHomePack = (packId) => {
+    if (!packId || !homePackDetail) return;
+    const pack = homePacks.find((item) => item && item.id === packId);
+    if (!pack) {
+      setPackStatus("Recipe pack not found in the local catalog.", true);
+      return;
+    }
+    activePackId = packId;
+    setPackStatus("");
+    renderHomePackList(homePacks);
+    renderPackDetail(pack);
+    if (homePackDetail.scrollIntoView) {
+      homePackDetail.scrollIntoView({ block: "nearest" });
+    }
+  };
+
+  const renderPackRehearsal = (result) => {
+    const target = homePackDetail
+      ? homePackDetail.querySelector("[data-pack-result]")
+      : null;
+    if (!target) return;
+    const outcomes = result && Array.isArray(result.outcomes)
+      ? result.outcomes
+      : [];
+    if (!outcomes.length) {
+      target.innerHTML =
+        '<p class="offgrid-home-recipe-error">The rehearsal returned no outcomes.</p>';
+      return;
+    }
+    const inputLine = (Array.isArray(result.inputs) ? result.inputs : [])
+      .map((item) => escape((item.label || item.key || "Input") + ": " + (item.text || "")))
+      .join(" · ");
+    const outcomeMarkup = outcomes.map((outcome) => {
+      const triggered = Boolean(outcome.triggered);
+      const checks = (Array.isArray(outcome.checks) ? outcome.checks : [])
+        .map((check) =>
+          '<li class="' + (check.met ? "offgrid-pack-met" : "offgrid-pack-unmet") +
+          '">' + (check.met ? "met" : "not met") + " — " +
+          escape(check.check || "") + "</li>"
+        ).join("");
+      return '<article class="offgrid-pack-outcome ' +
+        (triggered ? "offgrid-pack-triggered" : "offgrid-pack-clear") +
+        '"><div class="offgrid-pack-outcome-head"><strong>' +
+        escape(outcome.title || "Outcome") + "</strong><span>" +
+        (triggered ? "Would trigger" : "Would not trigger") + "</span></div>" +
+        "<ul>" + checks + "</ul>" +
+        '<p>' + escape(outcome.result || "") + "</p>" +
+        (outcome.explanation
+          ? '<p class="offgrid-pack-why">' + escape(outcome.explanation) + "</p>"
+          : "") + "</article>";
+    }).join("");
+    target.innerHTML =
+      '<p class="offgrid-pack-input-summary"><strong>Inputs:</strong> ' +
+      inputLine + "</p>" + outcomeMarkup +
+      '<p class="offgrid-pack-note">' +
+      escape(result.note || "Rehearsal only. Nothing was changed.") + "</p>";
+  };
+
+  const rehearseActivePack = async () => {
+    if (!homePackDetail || !activePackId) return;
+    const button = homePackDetail.querySelector("button[data-pack-rehearse]");
+    const resultTarget = homePackDetail.querySelector("[data-pack-result]");
+    if (!button) return;
+    const inputs = {};
+    const fields = homePackDetail.querySelectorAll("[data-pack-input]");
+    for (const field of Array.from(fields)) {
+      const key = field.getAttribute("data-pack-input");
+      if (!key) continue;
+      if (field.getAttribute("data-pack-kind") === "bool") {
+        inputs[key] = Boolean(field.checked);
+        continue;
+      }
+      const raw = String(field.value || "").trim();
+      const labelEl = field.closest("label");
+      const label = labelEl ? labelEl.textContent.trim() : key;
+      if (!raw) {
+        setPackStatus("Enter a value for " + label + ".", true);
+        return;
+      }
+      const numeric = Number(raw);
+      if (!Number.isFinite(numeric)) {
+        setPackStatus("Enter a number for " + label + ".", true);
+        return;
+      }
+      inputs[key] = numeric;
+    }
+    setPackStatus("");
+    busy(button, true, "Rehearsing…");
+    try {
+      const result = await postJson("/v1/offgrid/home/packs/rehearse", {
+        id: activePackId,
+        inputs: inputs,
+      });
+      renderPackRehearsal(result);
+    } catch (error) {
+      if (resultTarget) resultTarget.innerHTML = "";
+      setPackStatus(error.message || "The rehearsal could not run.", true);
+    } finally {
+      busy(button, false);
+    }
+  };
+
+  const loadHomePacks = async () => {
+    if (!homePackList) return;
+    try {
+      const response = await fetch("/v1/offgrid/home/packs", {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      });
+      if (response.status === 401) {
+        requireLogin();
+        return;
+      }
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const data = await response.json();
+      const packs = data && Array.isArray(data.packs) ? data.packs : [];
+      renderHomePackList(packs);
+      setPackStatus("");
+      if (activePackId) {
+        const pack = homePacks.find((item) => item && item.id === activePackId);
+        if (pack) renderPackDetail(pack);
+      }
+    } catch (error) {
+      renderHomePackList([]);
+      setPackStatus("Off-grid recipe packs are unavailable in this Studio.", true);
+    }
+  };
+
+  const showFixedHomeCard = (recipeId, retried) => {
+    if (!recipeId || !homeRecipeList) {
+      setPackStatus(
+        "The fixed Home card is not available in this Studio. Open the Home tab and try again.",
+        true
+      );
+      return;
+    }
+    let card = null;
+    Array.from(homeRecipeList.querySelectorAll(".offgrid-recipe")).forEach((item) => {
+      if (item.getAttribute("data-recipe") === recipeId) card = item;
+    });
+    if (!card) {
+      if (!retried && typeof loadHome === "function") {
+        setPackStatus("Loading the fixed Home card...");
+        Promise.resolve()
+          .then(() => loadHome())
+          .then(() => showFixedHomeCard(recipeId, true))
+          .catch(() => showFixedHomeCard(recipeId, true));
+        return;
+      }
+      setPackStatus(
+        "The fixed Home card is not available in this Studio. Check the Home tab and try again.",
+        true
+      );
+      return;
+    }
+    Array.from(homeRecipeList.querySelectorAll(".offgrid-recipe-target")).forEach((item) => {
+      item.classList.remove("offgrid-recipe-target");
+    });
+    card.classList.add("offgrid-recipe-target");
+    if (card.scrollIntoView) card.scrollIntoView({ block: "center" });
+    const button = card.querySelector(
+      "button[data-recipe-enable], button[data-recipe-remove]"
+    );
+    if (button && !button.disabled) {
+      try {
+        button.focus({ preventScroll: true });
+      } catch (error) {
+        button.focus();
+      }
+      setPackStatus(
+        "The fixed Home card is highlighted above. Use its Enable or Remove button; the pack did not change Home Assistant."
+      );
+      return;
+    }
+    try {
+      card.setAttribute("tabindex", "-1");
+      card.focus({ preventScroll: true });
+    } catch (error) {
+      card.focus();
+    }
+    setPackStatus(
+      "The fixed Home card is highlighted above, but its Enable or Remove button is disabled. Read the reason on the card; the pack did not change Home Assistant."
+    );
+  };
+
   const hideHomePreview = (restoreSelection) => {
     pendingHome = null;
     if (homePreview) homePreview.setAttribute("hidden", "");
@@ -1130,8 +1482,12 @@
     if (homeName && !homeName.value) homeName.value = defaults.name || "home";
   };
 
+  let homeLoadToken = 0;
+
   const loadHome = async () => {
     if (!homePanel) return;
+    const token = ++homeLoadToken;
+    const packsDone = loadHomePacks();
     try {
       const response = await fetch("/v1/offgrid/home", {
         headers: { Accept: "application/json" },
@@ -1142,14 +1498,329 @@
         return;
       }
       if (!response.ok) throw new Error("HTTP " + response.status);
-      renderHomeStatus(await response.json());
+      const data = await response.json();
+      if (token !== homeLoadToken) return;
+      renderHomeStatus(data);
       setHomeError("");
     } catch (error) {
+      if (token !== homeLoadToken) return;
       setText(homeStatus, "unavailable");
       setHomeError("Home setup is not available in this Studio.");
       renderHomeRecipes([]);
+    } finally {
+      await packsDone;
     }
   };
+
+  let panicState = null;
+  let panicActionsBuilt = false;
+
+  const renderPanic = (data) => {
+    if (!data || typeof data !== "object") return;
+    panicState = data;
+    const status = String(data.status || "idle");
+    setText(panicStatus, String(data.status_label || status));
+    if (panicTrigger) panicTrigger.disabled = status === "active" || status === "test";
+    if (panicStopTest) panicStopTest.hidden = status !== "test";
+    if (panicSpeechNote) {
+      setText(panicSpeechNote, data.speech_note || "Speech is recognized only on the device. No audio leaves it.");
+    }
+    const who = data.who_alerted && typeof data.who_alerted === "object" ? data.who_alerted : {};
+    if (panicWho) {
+      panicWho.innerHTML = (Array.isArray(who.lines) ? who.lines : []).map((line) =>
+        '<li class="offgrid-panic-item">' + escape(line) + "</li>"
+      ).join("") || '<li class="offgrid-panic-item">Open setup below to add trusted contacts.</li>';
+    }
+    if (panicVolunteers) {
+      panicVolunteers.innerHTML = (Array.isArray(who.volunteer_lines) ? who.volunteer_lines : []).map((line) =>
+        '<li class="offgrid-panic-item">' + escape(line) + "</li>"
+      ).join("") || '<li class="offgrid-panic-item">No opt-in volunteers in the Neighbor Skill Map.</li>';
+    }
+    if (panicEmergency) {
+      setText(
+        panicEmergency,
+        data.emergency_note || who.emergency_note || "OffGrid does not call emergency services automatically."
+      );
+    }
+    if (panicProfile) {
+      const profiles = Array.isArray(data.profiles) ? data.profiles : [];
+      const chosen = String(data.default_profile || "");
+      panicProfile.innerHTML = profiles.map((item) =>
+        '<option value="' + escape(item.id) + '"' +
+        (item.id === chosen ? " selected" : "") + ">" +
+        escape(item.name) + " (" + escape((item.actions || []).map((a) => a.kind).join(", ")) + ")" +
+        "</option>"
+      ).join("");
+    }
+    if (panicActionList && !panicActionsBuilt) {
+      const catalog = Array.isArray(data.actions_catalog) ? data.actions_catalog : [];
+      panicActionList.innerHTML = catalog.map((item) =>
+        '<label class="offgrid-panic-check"><input type="checkbox" class="offgrid-panic-action" value="' +
+        escape(item.kind) + '"> ' + escape(item.label || item.kind) + "</label>"
+      ).join("");
+      panicActionsBuilt = true;
+    }
+    const wizard = data.wizard && typeof data.wizard === "object" ? data.wizard : {};
+    if (panicWizard) {
+      const steps = Array.isArray(wizard.steps) ? wizard.steps : [];
+      panicWizard.innerHTML = steps.map((step) =>
+        "<li class=\"offgrid-panic-item\">" + (step.done ? "[done] " : "[ ] ") +
+        "<b>" + escape(step.title || step.id) + "</b>" + (step.required ? "" : " (optional)") +
+        "<br><small>" + escape(step.body || "") + "</small></li>"
+      ).join("");
+    }
+    if (panicWizardNote) {
+      if (wizard.completed) {
+        setText(panicWizardNote, "Panic setup is complete. Run a test any time.");
+      } else {
+        const steps = Array.isArray(wizard.steps) ? wizard.steps : [];
+        const next = steps.find((step) => step.required && !step.done);
+        setText(
+          panicWizardNote,
+          next
+            ? "Next step: " + String(next.title || "") + ". " + String(next.body || "")
+            : "All required steps are done. Choose Finish setup."
+        );
+      }
+    }
+    if (panicContacts) {
+      const contacts = Array.isArray(data.contacts) ? data.contacts : [];
+      panicContacts.innerHTML = contacts.map((item) =>
+        '<li class="offgrid-panic-item">' + escape(item.name) + " - " + escape(item.channel) + "</li>"
+      ).join("") || '<li class="offgrid-panic-item">No trusted contacts yet.</li>';
+    }
+    if (panicButtons) {
+      const buttons = Array.isArray(data.buttons) ? data.buttons : [];
+      panicButtons.innerHTML = buttons.map((item) =>
+        '<li class="offgrid-panic-item">' + escape(item.label) + " (" + escape(item.kind) + ", " +
+        escape(item.gesture || "press") + ') <button type="button" class="offgrid-secondary" data-panic-button="' +
+        escape(item.id) + '">Simulate button event</button></li>'
+      ).join("") || '<li class="offgrid-panic-item">No paired buttons yet.</li>';
+    }
+    if (panicFalseList) {
+      const falseAlarms = Array.isArray(data.false_alarms) ? data.false_alarms : [];
+      panicFalseList.innerHTML = falseAlarms.map((item) =>
+        '<li class="offgrid-panic-item">' + escape(item.at) + " - " + escape(item.reason || "") + "</li>"
+      ).join("") || '<li class="offgrid-panic-item">No false alarms logged.</li>';
+    }
+    if (panicAudit) {
+      const entries = Array.isArray(data.audit) ? data.audit.slice(0, 12) : [];
+      panicAudit.innerHTML = entries.map((entry) =>
+        '<li class="offgrid-panic-item">' + escape(entry.at || "") + " - " + escape(entry.event || "") +
+        (entry.test ? " [test]" : "") + ": " + escape(entry.detail || "") + "</li>"
+      ).join("") || '<li class="offgrid-panic-item">No panic events yet.</li>';
+    }
+  };
+
+  const loadPanic = async () => {
+    if (!panicStatus) return;
+    try {
+      const response = await fetch("/v1/offgrid/panic", {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      });
+      if (response.status === 401) {
+        requireLogin();
+        return;
+      }
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      renderPanic(await response.json());
+    } catch (error) {
+      setText(panicStatus, "unavailable");
+      if (panicMessage) {
+        setText(panicMessage, "The panic system is not available in this Studio.");
+      }
+    }
+  };
+
+  const panicAction = async (payload) => {
+    try {
+      const data = await postJson("/v1/offgrid/panic", payload);
+      if (panicMessage) setText(panicMessage, String((data && data.message) || ""));
+      await loadPanic();
+      return data || {};
+    } catch (error) {
+      if (panicMessage) {
+        setText(panicMessage, String((error && error.message) || "The panic action failed."));
+      }
+      return null;
+    }
+  };
+
+  if (panicTrigger) {
+    panicTrigger.addEventListener("click", () => {
+      panicAction({
+        action: "trigger",
+        source: "hub_button",
+        tier: "hub",
+        long_press: Boolean(panicLongPress && panicLongPress.checked),
+      });
+    });
+  }
+  if (panicTest) panicTest.addEventListener("click", () => panicAction({ action: "test", tier: "hub" }));
+  if (panicStopTest) panicStopTest.addEventListener("click", () => panicAction({ action: "stop_test" }));
+  if (panicRefresh) panicRefresh.addEventListener("click", () => loadPanic());
+  if (panicCancelForm) {
+    panicCancelForm.addEventListener("submit", (event) => {
+      if (event && event.preventDefault) event.preventDefault();
+      const passphrase = String((panicCancelPassphrase && panicCancelPassphrase.value) || "");
+      if (!passphrase) {
+        if (panicMessage) setText(panicMessage, "Enter the cancel passphrase first.");
+        return;
+      }
+      panicAction({ action: "cancel", passphrase: passphrase });
+      if (panicCancelPassphrase) panicCancelPassphrase.value = "";
+    });
+  }
+  if (panicImOk) panicImOk.addEventListener("click", () => panicAction({ action: "im_ok" }));
+  if (panicSpeechForm) {
+    panicSpeechForm.addEventListener("submit", (event) => {
+      if (event && event.preventDefault) event.preventDefault();
+      const transcript = String((panicSpeechText && panicSpeechText.value) || "").trim();
+      if (!transcript) {
+        if (panicMessage) setText(panicMessage, "Type the spoken phrase first.");
+        return;
+      }
+      panicAction({ action: "speech", transcript: transcript, tier: "hub", device_local: true });
+      if (panicSpeechText) panicSpeechText.value = "";
+    });
+  }
+  if (panicProfileUse) {
+    panicProfileUse.addEventListener("click", () => {
+      const profileId = String((panicProfile && panicProfile.value) || "");
+      if (profileId) panicAction({ action: "set_default_profile", profile_id: profileId });
+    });
+  }
+  if (panicSaveProfile) {
+    panicSaveProfile.addEventListener("click", () => {
+      const name = String((panicProfileName && panicProfileName.value) || "").trim();
+      if (!name) {
+        if (panicMessage) setText(panicMessage, "Give the response profile a short name first.");
+        return;
+      }
+      if (!panicActionList || typeof panicActionList.querySelectorAll !== "function") return;
+      const device = String((panicBuilderDevice && panicBuilderDevice.value) || "").trim();
+      const point = String((panicBuilderPoint && panicBuilderPoint.value) || "").trim();
+      const value = String((panicBuilderValue && panicBuilderValue.value) || "").trim();
+      const target = String((panicBuilderTarget && panicBuilderTarget.value) || "").trim();
+      const contact = String((panicBuilderContact && panicBuilderContact.value) || "").trim();
+      const actions = [];
+      Array.from(panicActionList.querySelectorAll("input.offgrid-panic-action:checked")).forEach((input) => {
+        const kind = String(input.value || "");
+        const params = {};
+        if (kind === "alarm_lights" || kind === "lock_unlock" || kind === "valve_power") {
+          if (device) params.device = device;
+          if (point) params.point = point;
+          if (value) params.value = value;
+        } else if (kind === "rover_drone_look" && target) {
+          params.target = target;
+        } else if (kind === "call_text" && contact) {
+          params.contact = contact;
+        }
+        actions.push({ kind: kind, params: params });
+      });
+      if (!actions.length) {
+        if (panicMessage) setText(panicMessage, "Choose at least one action for the profile.");
+        return;
+      }
+      panicAction({ action: "save_profile", name: name, description: "Built in Studio Home", actions: actions });
+    });
+  }
+  if (panicSaveSetup) {
+    panicSaveSetup.addEventListener("click", () => {
+      const payload = { action: "save_phrases" };
+      let count = 0;
+      const pairs = [
+        ["panic_phrase", panicSetPanic],
+        ["duress_phrase", panicSetDuress],
+        ["cancel_passphrase", panicSetCancel],
+        ["duress_cancel_passphrase", panicSetDuressCancel],
+      ];
+      pairs.forEach(([key, input]) => {
+        const value = String((input && input.value) || "").trim();
+        if (value) {
+          payload[key] = value;
+          count += 1;
+        }
+      });
+      if (!count) {
+        if (panicMessage) setText(panicMessage, "Enter at least one phrase or passphrase first.");
+        return;
+      }
+      panicAction(payload).then((data) => {
+        if (data && data.ok) {
+          pairs.forEach(([, input]) => {
+            if (input) input.value = "";
+          });
+        }
+      });
+    });
+  }
+  if (panicAddContact) {
+    panicAddContact.addEventListener("click", () => {
+      const name = String((panicContactName && panicContactName.value) || "").trim();
+      if (!name) {
+        if (panicMessage) setText(panicMessage, "Type the contact name first.");
+        return;
+      }
+      const channel = String((panicContactChannel && panicContactChannel.value) || "companion");
+      const contacts = Array.isArray(panicState && panicState.contacts)
+        ? panicState.contacts.slice()
+        : [];
+      contacts.push({ name: name, channel: channel });
+      panicAction({ action: "save_contacts", contacts: contacts }).then((data) => {
+        if (data && data.ok && panicContactName) panicContactName.value = "";
+      });
+    });
+  }
+  if (panicPairButton) {
+    panicPairButton.addEventListener("click", () => {
+      const label = String((panicButtonLabel && panicButtonLabel.value) || "").trim();
+      if (!label) {
+        if (panicMessage) setText(panicMessage, "Give the button a short name first.");
+        return;
+      }
+      panicAction({
+        action: "pair_button",
+        kind: String((panicButtonKind && panicButtonKind.value) || "zigbee"),
+        label: label,
+        gesture: String((panicButtonGesture && panicButtonGesture.value) || "press"),
+      }).then((data) => {
+        if (data && data.ok && panicButtonSteps) {
+          const steps = Array.isArray(data.pairing_steps) ? data.pairing_steps : [];
+          panicButtonSteps.innerHTML = steps.map((step) =>
+            '<li class="offgrid-panic-item">' + escape(step) + "</li>"
+          ).join("") + '<li class="offgrid-panic-item">' + escape(data.note || "") + "</li>";
+          if (panicButtonLabel) panicButtonLabel.value = "";
+        }
+      });
+    });
+  }
+  if (panicButtons) {
+    panicButtons.addEventListener("click", (event) => {
+      const target = event && event.target;
+      const buttonId = target && typeof target.getAttribute === "function"
+        ? target.getAttribute("data-panic-button")
+        : "";
+      if (!buttonId) return;
+      panicAction({
+        action: "button_event",
+        button_id: buttonId,
+        long_press: Boolean(panicButtonLong && panicButtonLong.checked),
+      });
+    });
+  }
+  if (panicFalseForm) {
+    panicFalseForm.addEventListener("submit", (event) => {
+      if (event && event.preventDefault) event.preventDefault();
+      const reason = String((panicFalseReason && panicFalseReason.value) || "").trim();
+      const passphrase = String((panicCancelPassphrase && panicCancelPassphrase.value) || "");
+      panicAction({ action: "false_alarm", reason: reason, passphrase: passphrase });
+    });
+  }
+  if (panicCompleteWizard) {
+    panicCompleteWizard.addEventListener("click", () => panicAction({ action: "complete_wizard" }));
+  }
 
   const renderPhoneStatus = (data) => {
     const running = Boolean(data && data.running);
@@ -1302,6 +1973,7 @@
           trainingToggle.setAttribute("aria-expanded", "false");
         }
         loadHome();
+        loadPanic();
       }
     });
   }
@@ -1476,6 +2148,42 @@
       } finally {
         busy(button, false);
       }
+    });
+  }
+
+  if (homePackList) {
+    homePackList.addEventListener("click", (event) => {
+      const button = event.target && event.target.closest
+        ? event.target.closest("button[data-pack-open]")
+        : null;
+      if (!button) return;
+      openHomePack(button.getAttribute("data-pack-open") || "");
+    });
+  }
+
+  if (homePackDetail) {
+    homePackDetail.addEventListener("click", (event) => {
+      const target = event.target && event.target.closest
+        ? event.target.closest(
+          "button[data-pack-close], button[data-pack-rehearse], button[data-pack-fixed-card]"
+        )
+        : null;
+      if (!target) return;
+      if (target.hasAttribute("data-pack-close")) {
+        activePackId = "";
+        homePackDetail.setAttribute("hidden", "");
+        homePackDetail.innerHTML = "";
+        setPackStatus("");
+        renderHomePackList(homePacks);
+        return;
+      }
+      if (target.hasAttribute("data-pack-fixed-card")) {
+        event.preventDefault();
+        showFixedHomeCard(target.getAttribute("data-pack-fixed-card") || "");
+        return;
+      }
+      event.preventDefault();
+      rehearseActivePack();
     });
   }
 

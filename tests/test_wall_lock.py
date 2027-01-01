@@ -13,6 +13,19 @@ from offgrid.wall_lock import (
 )
 
 
+def _json_strings(node):
+    """Yield keys and string values from parsed JSON; numbers are skipped."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield key
+            yield from _json_strings(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _json_strings(item)
+    elif isinstance(node, str):
+        yield node
+
+
 class FakeClock:
     def __init__(self, now=1000.0):
         self.now = float(now)
@@ -93,15 +106,29 @@ class WallLockPinTests(unittest.TestCase):
             pin = "864209"
             store.set_pin(pin)
             raw = store.path.read_text(encoding="utf-8")
-            self.assertNotIn(pin, raw)
             data = json.loads(raw)
             self.assertEqual(data["version"], 1)
             self.assertEqual(data["pin"]["algorithm"], "pbkdf2_sha256")
             self.assertEqual(data["pin"]["iterations"], 10_000)
             self.assertEqual(len(data["pin"]["salt"]), 32)
             self.assertEqual(len(data["pin"]["hash"]), 64)
+            self.assertEqual(
+                set(data["pin"]), {"algorithm", "iterations", "salt", "hash"}
+            )
             self.assertNotIn("pin_value", data)
-            self.assertNotIn(pin, json.dumps(data["pin"]))
+            # The state file holds live time floats and random hex. A raw
+            # substring check can match the PIN digits by chance, so check
+            # parsed strings and skip the salt/hash fields.
+            secrets = {data["pin"]["salt"], data["pin"]["hash"]}
+            rest = {key: value for key, value in data.items() if key != "pin"}
+            self.assertFalse(any(pin in text for text in _json_strings(rest)))
+            self.assertFalse(
+                any(
+                    pin in text
+                    for text in _json_strings(data["pin"])
+                    if text not in secrets
+                )
+            )
             if os.name == "posix":
                 self.assertEqual(stat.S_IMODE(store.state_dir.stat().st_mode), 0o700)
                 self.assertEqual(stat.S_IMODE(store.path.stat().st_mode), 0o600)

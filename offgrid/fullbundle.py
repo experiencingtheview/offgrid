@@ -61,6 +61,7 @@ DOC_ASSETS = (
     "RUNTIME_UPDATE.md",
     "CODING_BENCHMARK.md",
     "WHATS_NEW.md",
+    "PANIC.md",
 )
 _CURRENT_STAGE = None
 
@@ -463,6 +464,11 @@ def _stage_pinned_input(entry: dict, archive: Path) -> None:
         archive,
         expected_sha256=str(entry["sha256"]),
     )
+
+
+def _is_local_pinned_input(entry: Optional[dict]) -> bool:
+    """Return True when a pinned input is a local fixture path, not a URL."""
+    return isinstance(entry, dict) and entry.get("path") is not None
 
 
 def _manifest_created(created: Optional[str] = None) -> str:
@@ -1517,7 +1523,7 @@ def _run_main(argv: Optional[List[str]] = None) -> int:
         else:
             llama_input = _pinned_runtime(inputs, "llama", os_name, arch)
             llama = (
-                str(llama_input["path"] or llama_input["url"]),
+                str(llama_input.get("path") or llama_input.get("url")),
                 str(llama_input["file"]),
                 str(llama_input["sha256"]),
             )
@@ -1533,7 +1539,7 @@ def _run_main(argv: Optional[List[str]] = None) -> int:
         else:
             python_input = _pinned_runtime(inputs, "python", os_name, arch)
             python = (
-                str(python_input["path"] or python_input["url"]),
+                str(python_input.get("path") or python_input.get("url")),
                 str(python_input["file"]),
                 str(python_input["sha256"]),
             )
@@ -1548,7 +1554,7 @@ def _run_main(argv: Optional[List[str]] = None) -> int:
     elif inputs is not None:
         model_input = inputs["models"][args.model]
         model = (
-            str(model_input["path"] or model_input["url"]),
+            str(model_input.get("path") or model_input.get("url")),
             str(model_input["file"]),
             model_input,
         )
@@ -1662,13 +1668,18 @@ def _run_main(argv: Optional[List[str]] = None) -> int:
                     version=name or "bundle",
                     archive_sha256=expected,
                 )
-                # Pinned local test inputs are hash-verified fixtures and may
-                # not be runnable on this host; real downloads also get a
-                # short startup check before the previous engine is dropped.
+                # Local pinned fixtures are hash-verified archives that may
+                # not be runnable on this host; URL-pinned and normal downloads
+                # still get a short startup check before the previous engine is
+                # dropped.
                 _replace_tree(
                     llama_tmp,
                     llama_root,
-                    health_checker=None if llama_input is not None else _runtime_health_check,
+                    health_checker=(
+                        None
+                        if _is_local_pinned_input(llama_input)
+                        else _runtime_health_check
+                    ),
                 )
                 plan.append("runtime/llama/      llama.cpp model server")
             else:
@@ -1726,7 +1737,9 @@ def _run_main(argv: Optional[List[str]] = None) -> int:
                 final,
                 prepare=_prepare_python,
                 health_checker=(
-                    None if python_input is not None else _runtime_health_check
+                    None
+                    if _is_local_pinned_input(python_input)
+                    else _runtime_health_check
                 ),
             )
             if python_tmp.exists():

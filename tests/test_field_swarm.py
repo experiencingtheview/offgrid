@@ -394,4 +394,3 @@ class SwarmTests(unittest.TestCase):
         code, out = call("status", "--json")
         self.assertEqual(code, 0, out)
         self.assertEqual(json.loads(out)["maps"], 1)
-

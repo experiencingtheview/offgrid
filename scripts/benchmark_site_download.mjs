@@ -253,9 +253,14 @@ async function run(options) {
     const started = process.cpuUsage();
     const wallStarted = performance.now();
     await measure(worker, env, artifactName);
+    const cpuMs = cpuMilliseconds(started);
+    const wallMs = performance.now() - wallStarted;
+    // Windows process CPU time can tick coarsely (about 15 ms), so a short
+    // request can show 0 ms of CPU.  Charge the wall time for such a sample
+    // instead of treating real work as free.
     samples.push({
-      cpuMs: cpuMilliseconds(started),
-      wallMs: performance.now() - wallStarted,
+      cpuMs: cpuMs > 0 ? cpuMs : wallMs,
+      wallMs,
     });
   }
 

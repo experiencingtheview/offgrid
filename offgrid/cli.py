@@ -44,9 +44,11 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid demo                                      scripted demo, no model needed
   offgrid doctor                                    check the local model setup
   offgrid setup                                     guided first run: model, checks, shortcut
+  offgrid appliance [setup|first-boot|check] [--strict] [--json]  software-only first-boot checklist and health check for a dedicated computer (no hardware tests)
   offgrid models [list|names|add|remove|rename]      list or name local models
   offgrid agents                                    show the team roster
   offgrid devices [list|read|set|diagnose]            sensors, gauges, lights and relays
+  offgrid recipe-pack [list|show|rehearse] [PACK] [--input KEY=VALUE]  offline curated off-grid home recipe packs with rehearsal
   offgrid mechanic [list|add|show|diagnose|remove|recalls|sources|knowledge|train]    saved equipment and safe repair plans
   offgrid guide [plan|list] --file TRANSCRIPT        draft a build checklist from a tutorial
   offgrid signals [status|info|read|scan|ir-send]     Flipper Zero signals, read-only except IR send
@@ -61,6 +63,7 @@ OffGrid - a free, offline, multi-agent coding team on your own machine.
   offgrid health [check|record-tests]               one honest 0-100 health score with the top three fixes
   offgrid digest [show|review|record]               what OffGrid did while you were gone, with a reviewable record
   offgrid guardian [status|setup|run|override|thresholds|on|off]  freeze and water leak alerts with optional valve shutoff
+  offgrid panic [status|setup|trigger|speech|cancel|test|audit]  local panic button, duress cancel, profiles and audit log
   offgrid power [add|list|log|status|service|config|autostart|manual-stop]  generator run hours, fuel trend and safe autostart
   offgrid voice [status|enable|disable|listen|command|say]  offline voice control with a local wake word and five commands
   offgrid convoy [create|invite|join|status|share|send|inbox|revoke|leave]  share alerts and location with paired rigs over Meshtastic
@@ -2001,6 +2004,14 @@ def build_parser() -> argparse.ArgumentParser:
     _field_guardian.add_arguments(guardian)
     add_common(guardian)
 
+    from . import panic as _panic
+
+    panic = subparsers.add_parser(
+        "panic", help="local panic button, duress cancel, profiles and audit log"
+    )
+    _panic.add_arguments(panic)
+    add_common(panic)
+
     power = subparsers.add_parser(
         "power", help="generator run hours, fuel trend, service reminders and safe autostart"
     )
@@ -2552,6 +2563,22 @@ def build_parser() -> argparse.ArgumentParser:
         "pen-pal", help="consent-based local pen pal letter notebook with printable copies and no sending"
     )
     _field_penpal.add_arguments(pen_pal)
+    appliance = subparsers.add_parser(
+        "appliance",
+        help="software-only first-boot checklist and health check for a dedicated OffGrid computer",
+    )
+    from . import appliance as _appliance
+
+    _appliance.add_arguments(appliance)
+    add_common(appliance)
+
+    recipe_pack = subparsers.add_parser(
+        "recipe-pack",
+        help="offline curated off-grid home recipe packs with rehearsal",
+    )
+    from . import recipe_packs as _recipe_packs
+
+    _recipe_packs.add_arguments(recipe_pack)
 
     return parser
 
@@ -9384,6 +9411,12 @@ def cmd_guardian(args: argparse.Namespace) -> int:
     return field_guardian.handle_cli(args)
 
 
+def cmd_panic(args: argparse.Namespace) -> int:
+    from . import panic
+
+    return panic.handle_cli(args)
+
+
 def cmd_power(args: argparse.Namespace) -> int:
     from . import field_power
 
@@ -9874,6 +9907,24 @@ def cmd_pen_pal(args: argparse.Namespace) -> int:
     from . import field_penpal
 
     return field_penpal.handle_cli(args)
+def cmd_appliance(args: argparse.Namespace) -> int:
+    from . import appliance
+
+    workspace = Path(getattr(args, "workspace", ".") or ".").expanduser().resolve()
+    if workspace.is_dir():
+        try:
+            config = load_config(workspace, overrides_from(args))
+        except Exception:
+            config = Config(workspace=str(workspace))
+    else:
+        config = Config(workspace=str(workspace))
+    return appliance.handle_cli(args, workspace=workspace, config=config)
+
+
+def cmd_recipe_pack(args: argparse.Namespace) -> int:
+    from . import recipe_packs
+
+    return recipe_packs.handle_cli(args)
 
 
 def cmd_mesh_internet(args: argparse.Namespace) -> int:
@@ -9932,6 +9983,7 @@ COMMANDS = {
     "health": cmd_health,
     "digest": cmd_digest,
     "guardian": cmd_guardian,
+    "panic": cmd_panic,
     "power": cmd_power,
     "voice": cmd_voice,
     "convoy": cmd_convoy,
@@ -10019,6 +10071,8 @@ COMMANDS = {
     "smoke-guardian": cmd_smoke_guardian,
     "skill-tree": cmd_skill_tree,
     "pen-pal": cmd_pen_pal,
+    "appliance": cmd_appliance,
+    "recipe-pack": cmd_recipe_pack,
     "whats-new": cmd_whats_new,
     "safety-eval": cmd_safety_eval,
     "config": cmd_config,

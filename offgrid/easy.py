@@ -39,7 +39,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
-from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
+from urllib.parse import parse_qs, unquote, urlparse, urlsplit, urlunsplit
 
 if os.name == "nt":
     import msvcrt
@@ -47,6 +47,7 @@ else:
     import fcntl
 
 from . import __version__, hardware, preflight, replacement
+from .companion_apps import ChecklistError, ChecklistStore
 from .config import Config
 from .downloads import DownloadError, download as download_asset, sha256_file
 from .fullbundle import (
@@ -602,6 +603,7 @@ class EasyController:
                 )
             return {
                 "ready": self._ready,
+                "android": _is_android_termux(),
                 "stage": self._stage,
                 "message": self._message,
                 "error": self._error,
@@ -1401,6 +1403,28 @@ class EasyServer:
             return
         self._send(handler, 200, content_type, body, cache="no-cache")
 
+    def _apps_store(self) -> Any:
+        store = getattr(self, "_apps_store_instance", None)
+        if store is None:
+            root = getattr(self.controller, "workspace_root", None)
+            if root is None:
+                raise ChecklistError("the setup workspace is not available")
+            store = ChecklistStore(root)
+            self._apps_store_instance = store
+        return store
+
+    def _apps_snapshot(self, query: str) -> Dict[str, Any]:
+        params = parse_qs(query or "")
+        platform = (params.get("platform") or ["android"])[0]
+        online_raw = (params.get("online") or ["1"])[0].strip().lower()
+        online = online_raw not in ("0", "false", "no", "off")
+        return self._apps_store().snapshot(
+            "phone_hub", platform=platform, online=online
+        )
+
+    def _apps_action(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        return self._apps_store().apply_action("phone_hub", payload)
+
     @staticmethod
     def _same_origin(handler: BaseHTTPRequestHandler) -> bool:
         # Reject DNS rebinding before comparing Origin.  A page on an
@@ -1453,6 +1477,12 @@ class EasyServer:
             return
         if path == "/api/status":
             self._json(handler, 200, self.controller.status())
+            return
+        if path == "/api/apps":
+            try:
+                self._json(handler, 200, self._apps_snapshot(parsed.query))
+            except ChecklistError as exc:
+                self._json(handler, 400, {"error": {"message": str(exc)}})
             return
         if path == "/health":
             self._json(handler, 200, {"status": "ok", "app": "OffGrid setup"})
@@ -1568,6 +1598,12 @@ class EasyServer:
             except EasyError as exc:
                 self._json(handler, 409, {"error": {"message": str(exc)}})
             return
+        if path == "/api/apps":
+            try:
+                self._json(handler, 200, self._apps_action(payload))
+            except ChecklistError as exc:
+                self._json(handler, 400, {"error": {"message": str(exc)}})
+            return
         self._json(handler, 404, {"error": {"message": "not found"}})
 
 
@@ -1606,7 +1642,7 @@ def run_easy(
             controller.check()
         except EasyError as exc:
             controller._set("error", "OffGrid could not finish its first check.", error=str(exc))
-        if controller.status().get("ready"):
+        if controller.status().get("ready") and not _is_android_termux():
             url = controller.open_studio()
             print()
             print("  OffGrid is ready.")
