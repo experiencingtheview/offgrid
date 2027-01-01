@@ -396,6 +396,11 @@ class HttpProtocolTests(unittest.TestCase):
             self.assertEqual(status, 200, relative)
             self.assertEqual(headers.get("Content-Type"), "image/webp")
             self.assertEqual(body, (asset_root / relative).read_bytes())
+        status, headers, body = self.call("HEAD", "/assets/characters/scout/scout-master-fixed-eyes.webp")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Type"), "image/webp")
+        self.assertEqual(body, b"")
+        self.assertGreater(int(headers.get("Content-Length", "0")), 1000)
         for path in (
             "/api/unknown",
             "/unknown.txt",

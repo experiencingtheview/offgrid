@@ -955,6 +955,122 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
         "the Language lab to return to Spanish after reload",
         timeoutMs
       );
+      const scoutStates = await evaluate(
+        cdp,
+        `(async () => {
+          const waitUntil = async (test, label, ms) => {
+            const deadline = Date.now() + (ms || 20000);
+            while (Date.now() < deadline) {
+              if (test()) return true;
+              await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            return label;
+          };
+          const image = () => document.getElementById('language-scout');
+          const imageOk = (mood, name) => {
+            const img = image();
+            return Boolean(img && img.getAttribute('src') === './assets/characters/scout/' + name && img.dataset.mood === mood && img.complete && img.naturalWidth > 0);
+          };
+          const setInput = (value) => {
+            const input = document.getElementById('language-write-input');
+            if (!input) return false;
+            input.value = value;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            return true;
+          };
+          const waitReady = () => waitUntil(() => {
+            const lesson = typeof state !== 'undefined' ? state.languageLesson : null;
+            const step = lesson && Array.isArray(lesson.steps) ? lesson.steps[Number(state.languageStep || 0)] : null;
+            const panel = document.getElementById('language-lesson');
+            const feedback = document.getElementById('language-feedback');
+            const next = document.getElementById('language-next');
+            return Boolean(step && panel && !panel.hidden && feedback && feedback.hidden && next && next.hidden && imageOk('teaching', 'scout-teacher.webp'));
+          }, 'next step ready');
+          const start = document.getElementById('language-start-daily');
+          if (!start || start.disabled) return { ok: false, step: 'start missing' };
+          start.click();
+          const started = await waitReady();
+          if (started !== true) return { ok: false, step: 'start', detail: started };
+          const observed = [];
+          let wrongSeen = false;
+          let correctSeen = false;
+          let completeSeen = false;
+          for (let guard = 0; guard < 10 && !completeSeen; guard += 1) {
+            const step = state.languageLesson.steps[Number(state.languageStep || 0)];
+            const skill = String(step.skill || 'reading').toLowerCase();
+            const answer = String(step.answer || '');
+            const pickOption = (wanted) => {
+              const buttons = Array.from(document.querySelectorAll('#language-options .language-option'));
+              const button = buttons.find((item) => (wanted ? (item.textContent || '').trim() === answer.trim() : (item.textContent || '').trim() !== answer.trim()));
+              if (!button) return false;
+              button.click();
+              return true;
+            };
+            if (!wrongSeen) {
+              let sent = false;
+              if (skill === 'writing') {
+                sent = setInput('zzzz-not-the-answer') && Boolean(document.getElementById('language-write-submit'));
+                if (sent) document.getElementById('language-write-submit').click();
+              } else if (skill === 'speaking') {
+                const button = document.getElementById('language-try-again');
+                sent = Boolean(button);
+                if (button) button.click();
+              } else {
+                sent = pickOption(false);
+              }
+              if (!sent) return { ok: false, step: 'wrong submit', skill };
+              const wrongReady = await waitUntil(() => {
+                const feedback = document.getElementById('language-feedback');
+                return Boolean(feedback && !feedback.hidden && feedback.classList.contains('bad') && imageOk('wrong', 'scout-expr-confused.webp'));
+              }, 'wrong feedback');
+              if (wrongReady !== true) return { ok: false, step: 'wrong state', detail: wrongReady, skill };
+              wrongSeen = true;
+              observed.push('wrong');
+            }
+            let sentCorrect = false;
+            if (skill === 'writing') {
+              sentCorrect = setInput(answer) && Boolean(document.getElementById('language-write-submit'));
+              if (sentCorrect) document.getElementById('language-write-submit').click();
+            } else if (skill === 'speaking') {
+              const button = document.getElementById('language-said');
+              sentCorrect = Boolean(button);
+              if (button) button.click();
+            } else {
+              sentCorrect = pickOption(true);
+            }
+            if (!sentCorrect) return { ok: false, step: 'correct submit', skill };
+            const correctReady = await waitUntil(() => {
+              const feedback = document.getElementById('language-feedback');
+              const next = document.getElementById('language-next');
+              return Boolean(feedback && !feedback.hidden && feedback.classList.contains('good') && next && !next.hidden && (imageOk('correct', 'scout-thumbs-up.webp') || imageOk('complete', 'scout-expr-celebrating.webp')));
+            }, 'correct feedback');
+            if (correctReady !== true) return { ok: false, step: 'correct state', detail: correctReady, skill };
+            const next = document.getElementById('language-next');
+            if (next.dataset.completed === '1') {
+              if (!imageOk('complete', 'scout-expr-celebrating.webp')) return { ok: false, step: 'complete image', mood: image().dataset.mood, src: image().getAttribute('src') };
+              next.click();
+              const finished = await waitUntil(() => {
+                const feedback = document.getElementById('language-feedback');
+                return Boolean(feedback && !feedback.hidden && feedback.classList.contains('good') && /Lesson complete/i.test(feedback.textContent || '') && imageOk('complete', 'scout-expr-celebrating.webp'));
+              }, 'lesson complete');
+              if (finished !== true) return { ok: false, step: 'finish', detail: finished };
+              completeSeen = true;
+              observed.push('complete');
+            } else {
+              if (!imageOk('correct', 'scout-thumbs-up.webp')) return { ok: false, step: 'correct image', mood: image().dataset.mood, src: image().getAttribute('src') };
+              correctSeen = true;
+              observed.push('correct');
+              next.click();
+              const nextReady = await waitReady();
+              if (nextReady !== true) return { ok: false, step: 'next step', detail: nextReady };
+            }
+          }
+          return { ok: Boolean(wrongSeen && correctSeen && completeSeen), wrong: wrongSeen, correct: correctSeen, complete: completeSeen, observed };
+        })()`
+      );
+      if (!scoutStates || scoutStates.ok !== true) {
+        throw new Error("the Language lab Scout answer states failed: " + JSON.stringify(scoutStates || {}));
+      }
       const refocused = await evaluate(
         cdp,
         `(() => {
