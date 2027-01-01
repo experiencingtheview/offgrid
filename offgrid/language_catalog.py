@@ -148,13 +148,7 @@ def _core_entry() -> Dict[str, Any]:
 
 
 def _pack_tiers(pack: Mapping[str, Any]) -> List[Dict[str, Any]]:
-    tiers = pack.get("tiers") if isinstance(pack.get("tiers"), Mapping) else {}
-    statuses = language_packs.tier_status(pack)
-    for item in statuses:
-        if not item["available"]:
-            note = (tiers.get(str(item["id"])) or {}).get("note") or ""
-            item["note"] = str(note or language_packs.TIER_UNSHIPPED_NOTE)
-    return statuses
+    return language_packs.tier_status(pack)
 
 
 class Catalog:

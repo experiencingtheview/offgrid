@@ -640,23 +640,9 @@ class EasyController:
 
     def apply_language_packs(self, payload: Any) -> Dict[str, Any]:
         """Install or remove optional language packs from the setup page."""
-        if not isinstance(payload, dict):
-            raise EasyError("Language pack request must be an object.")
-        allowed = {"selected"}
-        unknown = sorted(set(payload) - allowed)
-        if unknown:
-            raise EasyError("Unknown language pack field: " + ", ".join(unknown))
-        if "selected" not in payload:
-            raise EasyError("selected is required")
-        selected = payload.get("selected")
-        if not isinstance(selected, list):
-            raise EasyError("selected must be a list of pack codes.")
-        if len(selected) > 64:
-            raise EasyError("Too many language packs.")
-        if any(not isinstance(item, str) for item in selected):
-            raise EasyError("Pack codes must be text.")
         with self._lock:
             try:
+                selected = language_packs.parse_selection(payload)
                 language_packs.apply_selection(
                     self.workspace_root,
                     selected,

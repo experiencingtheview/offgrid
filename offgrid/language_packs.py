@@ -44,6 +44,10 @@ PACK_VERSION = 1
 PACK_DIR_NAME = "language-packs"
 CORE_LANGUAGE = "es"
 TIER_UNSHIPPED_NOTE = "Only Tier 1 is shipped."
+# Tiers the Language lab can run as drills today.  Tier 2 and Tier 3 pack
+# sections are accepted by the format, but they are not advertised as
+# available until their drills exist.
+RUNNABLE_TIERS: Tuple[int, ...] = (1,)
 
 TIER_INFO: Tuple[Dict[str, Any], ...] = (
     {
@@ -347,40 +351,76 @@ def parse_pack(raw: Any) -> Dict[str, Any]:
     }
 
 
-def tier_status_for(available_ids: Sequence[int]) -> List[Dict[str, Any]]:
-    """Return the three tier descriptions with availability flags."""
-    present = {int(item) for item in available_ids}
-    return [
-        {
-            "id": int(spec["id"]),
+def tier_content_ids(pack: Mapping[str, Any]) -> List[int]:
+    """Return tier ids that have material in the pack file."""
+    tiers = pack.get("tiers") if isinstance(pack.get("tiers"), Mapping) else {}
+    content: List[int] = []
+    if (tiers.get("1") or {}).get("phrases"):
+        content.append(1)
+    tier2 = tiers.get("2") if isinstance(tiers.get("2"), Mapping) else {}
+    if tier2.get("vocabulary") or tier2.get("sentence_building"):
+        content.append(2)
+    tier3 = tiers.get("3") if isinstance(tiers.get("3"), Mapping) else {}
+    if tier3.get("grammar") or tier3.get("conversation"):
+        content.append(3)
+    return content
+
+
+def tier_status_for(
+    runnable_ids: Sequence[int],
+    content_ids: Optional[Sequence[int]] = None,
+    notes: Optional[Mapping[int, str]] = None,
+) -> List[Dict[str, Any]]:
+    """Return all three tiers with runnable and content flags."""
+    runnable = {int(item) for item in runnable_ids}
+    content = (
+        set(runnable)
+        if content_ids is None
+        else {int(item) for item in content_ids}
+    )
+    out: List[Dict[str, Any]] = []
+    for spec in TIER_INFO:
+        tier_id = int(spec["id"])
+        item: Dict[str, Any] = {
+            "id": tier_id,
             "title": spec["title"],
             "summary": spec["summary"],
-            "available": int(spec["id"]) in present,
+            "available": tier_id in content and tier_id in runnable,
+            "content_present": tier_id in content,
+            "drills": tier_id in runnable,
         }
-        for spec in TIER_INFO
-    ]
+        if not item["available"]:
+            if tier_id in content and tier_id not in runnable:
+                item["note"] = (
+                    "Content is present, but Tier %d practice is not implemented yet."
+                    % tier_id
+                )
+            else:
+                item["note"] = str(
+                    (notes or {}).get(tier_id) or TIER_UNSHIPPED_NOTE
+                )
+        out.append(item)
+    return out
 
 
 def tiers_available(pack: Mapping[str, Any]) -> List[int]:
-    tiers = pack.get("tiers") if isinstance(pack.get("tiers"), Mapping) else {}
-    available = [1] if (tiers.get("1") or {}).get("phrases") else []
-    tier2 = tiers.get("2") if isinstance(tiers.get("2"), Mapping) else {}
-    if tier2.get("vocabulary") or tier2.get("sentence_building"):
-        available.append(2)
-    tier3 = tiers.get("3") if isinstance(tiers.get("3"), Mapping) else {}
-    if tier3.get("grammar") or tier3.get("conversation"):
-        available.append(3)
-    return available
+    """Tiers the Language lab can run now (never more than Tier 1 yet)."""
+    return [
+        tier_id
+        for tier_id in tier_content_ids(pack)
+        if tier_id in set(RUNNABLE_TIERS)
+    ]
 
 
 def tier_status(pack: Mapping[str, Any]) -> List[Dict[str, Any]]:
     tiers = pack.get("tiers") if isinstance(pack.get("tiers"), Mapping) else {}
-    statuses = tier_status_for(tiers_available(pack))
-    for item in statuses:
-        if not item["available"]:
-            note = (tiers.get(str(item["id"])) or {}).get("note") or ""
-            item["note"] = str(note or TIER_UNSHIPPED_NOTE)
-    return statuses
+    notes = {
+        int(spec["id"]): str((tiers.get(str(spec["id"])) or {}).get("note") or "")
+        for spec in TIER_INFO
+    }
+    return tier_status_for(
+        RUNNABLE_TIERS, content_ids=tier_content_ids(pack), notes=notes
+    )
 
 
 # -- plain-language size ---------------------------------------------------
@@ -482,18 +522,8 @@ def discover(extra_dirs: Optional[Sequence[Any]] = None) -> Dict[str, Dict[str, 
     }
 
 
-def available_packs(
-    extra_dirs: Optional[Sequence[Any]] = None,
-) -> Dict[str, Dict[str, Any]]:
-    return {code: entry["pack"] for code, entry in discover(extra_dirs).items()}
-
-
 def available_codes(extra_dirs: Optional[Sequence[Any]] = None) -> Tuple[str, ...]:
     return tuple(discover(extra_dirs).keys())
-
-
-def is_available(code: Any, extra_dirs: Optional[Sequence[Any]] = None) -> bool:
-    return str(code or "").strip().lower() in discover(extra_dirs)
 
 
 # -- installed state -------------------------------------------------------
@@ -586,53 +616,17 @@ def _write_installed(source: Path, destination: Path) -> None:
         raise PackError("could not store language pack: %s" % exc) from None
 
 
-def install_pack(
-    workspace_root: Any,
-    code: Any,
-    extra_dirs: Optional[Sequence[Any]] = None,
-) -> Dict[str, Any]:
-    """Install one optional pack into the workspace; never touches progress."""
-    key = _normalize_code(code)
-    if key == CORE_LANGUAGE:
-        raise PackError("Spanish is the built-in core course; it is always included")
-    with _INSTALL_LOCK:
-        entry = discover(extra_dirs).get(key)
-        if entry is None:
-            raise PackError("unknown language pack: %s" % key)
-        destination = installed_dir(workspace_root) / (key + ".json")
-        _write_installed(entry["source"], destination)
-    return discover(extra_dirs)[key]["pack"]
-
-
-def remove_pack(workspace_root: Any, code: Any) -> bool:
-    """Remove one installed pack file.  Learner progress is not touched."""
-    key = _normalize_code(code)
-    if key == CORE_LANGUAGE:
-        raise PackError("Spanish is the built-in core course; it cannot be removed")
-    with _INSTALL_LOCK:
-        path = installed_dir(workspace_root) / (key + ".json")
-        try:
-            if not path.is_file():
-                return False
-            path.unlink()
-        except OSError as exc:
-            raise PackError("could not remove language pack: %s" % exc) from None
-    return True
-
-
-def apply_selection(
-    workspace_root: Any,
-    codes: Any,
-    extra_dirs: Optional[Sequence[Any]] = None,
-) -> Dict[str, Any]:
-    """Make the installed optional packs match *codes* (Spanish is always in)."""
+def normalize_selection(codes: Any) -> List[str]:
+    """Validate a list of selected optional pack codes."""
     if not isinstance(codes, (list, tuple)):
-        raise PackError("selected packs must be a list")
+        raise PackError("selected must be a list of pack codes")
     if len(codes) > 64:
         raise PackError("too many language packs")
     wanted: List[str] = []
     for item in codes:
-        key = _normalize_code(item)
+        if not isinstance(item, str):
+            raise PackError("pack codes must be text")
+        key = item.strip().lower()
         if not key:
             continue
         if key == CORE_LANGUAGE:
@@ -641,12 +635,40 @@ def apply_selection(
             )
         if key not in wanted:
             wanted.append(key)
+    return wanted
+
+
+def parse_selection(payload: Any) -> List[str]:
+    """Validate one ``{"selected": [codes]}`` request body."""
+    if not isinstance(payload, Mapping):
+        raise PackError("request body must be a JSON object")
+    unknown = sorted(
+        str(key) for key in payload if str(key) not in ("selected",)
+    )
+    if unknown:
+        raise PackError("unknown language pack field: " + ", ".join(unknown))
+    if "selected" not in payload:
+        raise PackError("selected is required")
+    return normalize_selection(payload.get("selected"))
+
+
+def apply_selection(
+    workspace_root: Any,
+    codes: Any,
+    extra_dirs: Optional[Sequence[Any]] = None,
+) -> Dict[str, Any]:
+    """Make the installed optional packs match *codes* (Spanish is always in)."""
+    wanted = normalize_selection(codes)
     with _INSTALL_LOCK:
         available = discover(extra_dirs)
         unknown = [code for code in wanted if code not in available]
         if unknown:
             raise PackError("unknown language pack: " + ", ".join(unknown))
         directory = installed_dir(workspace_root)
+        # Write wanted packs first.  If a write fails, no existing pack is
+        # removed yet, so a failed change never loses working packs.
+        for code in wanted:
+            _write_installed(available[code]["source"], directory / (code + ".json"))
         if directory.is_dir():
             try:
                 existing = sorted(directory.glob("*.json"))
@@ -666,8 +688,6 @@ def apply_selection(
                     leftover.unlink()
                 except OSError:
                     pass
-        for code in wanted:
-            _write_installed(available[code]["source"], directory / (code + ".json"))
     return describe(workspace_root, extra_dirs)
 
 
@@ -765,22 +785,22 @@ __all__ = [
     "TIER_INFO",
     "TIER_UNSHIPPED_NOTE",
     "PackError",
+    "RUNNABLE_TIERS",
     "apply_selection",
     "available_codes",
     "available_dirs",
-    "available_packs",
     "describe",
     "discover",
-    "install_pack",
     "installed_codes",
     "installed_dir",
     "installed_fingerprint",
     "installed_packs",
-    "is_available",
     "known_codes",
+    "normalize_selection",
     "parse_pack",
+    "parse_selection",
     "plain_size",
-    "remove_pack",
+    "tier_content_ids",
     "tier_status",
     "tier_status_for",
     "tiers_available",

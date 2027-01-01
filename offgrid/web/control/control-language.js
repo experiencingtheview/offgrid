@@ -8,6 +8,8 @@
   const languageTr = (value) =>
     typeof offgridTr === "function" ? offgridTr(value) : value;
 
+  let languagePackBusy = false;
+
   const languageCourse = () => {
     const info = state.language && typeof state.language === "object" ? state.language : {};
     return info.course && typeof info.course === "object" ? info.course : {};
@@ -105,6 +107,7 @@
   };
 
   const setLanguagePacks = async (code, install) => {
+    if (languagePackBusy) return;
     const info = state.language && typeof state.language === "object" ? state.language : {};
     const packs = languagePacksFor(info);
     const selected = packs
@@ -119,6 +122,14 @@
     setError("language-error", "");
     const status = byId("language-pack-status");
     if (status) status.textContent = languageTr("Updating language packs…");
+    const packButtons = () => {
+      const list = byId("language-pack-list");
+      return list ? Array.from(list.querySelectorAll("button")) : [];
+    };
+    languagePackBusy = true;
+    packButtons().forEach((button) => {
+      button.disabled = true;
+    });
     const currentCode = languageCourseCode();
     try {
       await request("/api/language-packs", { method: "POST", body: { selected } });
@@ -137,6 +148,11 @@
     } catch (error) {
       if (status) status.textContent = "";
       setError("language-error", friendlyApiError(error, "Language packs could not update."));
+    } finally {
+      languagePackBusy = false;
+      packButtons().forEach((button) => {
+        button.disabled = false;
+      });
     }
   };
 

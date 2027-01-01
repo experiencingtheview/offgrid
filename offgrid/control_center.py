@@ -4562,20 +4562,8 @@ class ControlCenterApp:
         return 200, {"ok": True, "result": result}
 
     def _post_language_packs(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        allowed = {"selected"}
-        unknown = sorted(set(body) - allowed)
-        if unknown:
-            raise RequestError("unknown language pack field: " + ", ".join(unknown))
-        if "selected" not in body:
-            raise RequestError("selected is required")
-        selected = body.get("selected")
-        if not isinstance(selected, list):
-            raise RequestError("selected must be a list of pack codes")
-        if len(selected) > 64:
-            raise RequestError("too many language packs")
-        if any(not isinstance(item, str) for item in selected):
-            raise RequestError("pack codes must be text")
         try:
+            selected = language_packs.parse_selection(body)
             payload = language_packs.apply_selection(self.root, selected)
         except language_packs.PackError as exc:
             raise RequestError(str(exc)) from None

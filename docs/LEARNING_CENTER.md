@@ -406,8 +406,11 @@ service, telemetry or browser storage.
   `.offgrid/command-center/learning.json`, where progress stays keyed per
   language under `courses`. Installing the pack again restores mastery, XP,
   review dates and the active lesson. Spanish cannot be removed. The base
-  install contains no language pack: only Spanish is registered in the
-  Language lab until the owner chooses packs.
+  install registers no language pack in the lab: the pack files ship next to
+  the app as separate optional data under `language-packs/` (and
+  `share/offgrid/language-packs/` in a wheel), the workspace
+  `.offgrid/language-packs/` folder starts empty, and only Spanish is
+  registered in the Language lab until the owner chooses packs.
 * **Depth tiers:** each pack has three depth tiers so later material needs no
   format change: Tier 1 is the survival phrasebook (emergency, medical,
   travel, safety); Tier 2 is everyday vocabulary and sentence building; Tier 3
@@ -415,9 +418,10 @@ service, telemetry or browser storage.
   languages (12 phrases each). Tier 2 and Tier 3 have an explicit empty schema
   and an honest note; no unverified content is added. The Language lab runs
   Tier 1 drills and reports the available tiers per language (Tier 1 only for
-  all 17 languages today). Tier 2 or Tier 3 material can be added later by
-  filling the existing pack sections without restructuring the format or
-  engine.
+  all 17 languages today). The format and validation accept Tier 2 and Tier 3
+  material now, but the lab still runs Tier 1 drills only, so Tier 2 and
+  Tier 3 are reported as not available (with `content_present` in the pack
+  metadata) until their drills ship.
 * **Source:** Spanish keeps all 33 phrases and every pronunciation guide from
   `offgrid/phrasebook.py` (reviewed 2026-12-30); the phrasebook stays the
   single owner of the English/Spanish pairs. Each other language has a

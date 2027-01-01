@@ -273,7 +273,7 @@ class LanguageCourseTests(unittest.TestCase):
         self.assertEqual(self.course.overview()["progress"]["streak_days"], 1)
 
         saved["language"]["junk"] = {"bad": True}
-        saved["language"]["courses"]["zz"] = {"records": {"help": {"mastery": 1.0}}}
+        saved["language"]["courses"]["zz!"] = {"records": {"help": {"mastery": 1.0}}}
         saved["language"]["courses"]["es"]["records"]["help"]["mastery"] = 9
         state_file.write_text(json.dumps(saved), encoding="utf-8")
         exported = game.export_data()
@@ -281,7 +281,7 @@ class LanguageCourseTests(unittest.TestCase):
         exported_es = exported["language"]["courses"]["es"]
         self.assertTrue(exported_es["records"])
         self.assertNotIn("junk", exported["language"])
-        self.assertNotIn("zz", exported["language"]["courses"])
+        self.assertNotIn("zz!", exported["language"]["courses"])
         self.assertEqual(exported_es["records"]["help"]["mastery"], 1.0)
         game.reset_progress()
         overview = self.course.overview()
@@ -678,9 +678,13 @@ class LanguagePackTests(unittest.TestCase):
             ],
         }
         pack = language_packs.parse_pack(raw)
-        self.assertEqual(language_packs.tiers_available(pack), [1, 2, 3])
+        self.assertEqual(language_packs.tiers_available(pack), [1])
+        self.assertEqual(language_packs.tier_content_ids(pack), [1, 2, 3])
         statuses = language_packs.tier_status(pack)
-        self.assertEqual([item["available"] for item in statuses], [True, True, True])
+        self.assertEqual([item["available"] for item in statuses], [True, False, False])
+        self.assertEqual([item["content_present"] for item in statuses], [True, True, True])
+        self.assertEqual([item["drills"] for item in statuses], [True, False, False])
+        self.assertIn("not implemented", statuses[1]["note"].lower())
         bad = copy.deepcopy(raw)
         bad["tiers"]["2"]["vocabulary"] = [{"term": "akvo"}]
         with self.assertRaises(language_packs.PackError):
@@ -747,6 +751,113 @@ class LanguagePackTests(unittest.TestCase):
         self.assertEqual(overview["active_lesson"]["lesson_id"], lesson["lesson_id"])
         active = self.course.active_lesson("fr")
         self.assertEqual(active["lesson_id"], lesson["lesson_id"])
+
+    def test_tier_two_content_is_not_advertised_as_runnable_drills(self):
+        raw = json.loads((ROOT / "language-packs" / "fr.json").read_text(encoding="utf-8"))
+        raw["code"] = "eo"
+        raw["order"] = 50
+        raw["name"] = "Esperanto"
+        raw["native_name"] = "Esperanto"
+        raw["direction"] = "ltr"
+        raw["review_note"] = "Test-only pack data; not reviewed."
+        raw["tiers"]["2"] = {
+            "vocabulary": [{"term": "akvo", "translation": "water", "say": "AHK-voh"}],
+            "sentence_building": [
+                {
+                    "prompt": "I need water.",
+                    "target": "Mi bezonas akvon.",
+                    "pieces": ["Mi", "bezonas", "akvon."],
+                    "answer": "Mi bezonas akvon.",
+                }
+            ],
+        }
+        pack_dir = Path(self.tmp.name) / "tier-packs"
+        pack_dir.mkdir()
+        (pack_dir / "eo.json").write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        with mock.patch.dict("os.environ", {"OFFGRID_LANGUAGE_PACKS_DIR": str(pack_dir)}):
+            language_packs.apply_selection(self.root, ["eo"])
+            overview = self.course.overview("eo")
+            self.assertEqual(overview["course"]["tiers_available"], [1])
+            self.assertEqual(
+                [item["available"] for item in overview["course"]["tiers"]],
+                [True, False, False],
+            )
+            self.assertEqual(
+                [item["content_present"] for item in overview["course"]["tiers"]],
+                [True, True, False],
+            )
+            self.assertEqual(overview["honesty"]["tiers_available"], [1])
+            self.assertEqual(overview["mastery"]["total"], 12)
+            self.assertEqual(
+                {row["id"] for row in overview["records"]},
+                set(language_catalog.STARTER_PHRASE_IDS),
+            )
+            listed = next(
+                item
+                for item in overview["language_packs"]["packs"]
+                if item["code"] == "eo"
+            )
+            self.assertEqual(listed["tiers_available"], [1])
+            self.assertEqual(
+                [item["available"] for item in listed["tiers"]],
+                [True, False, False],
+            )
+            lesson = self.course.start_lesson("daily", language="eo")
+            self.assertTrue(lesson["steps"])
+            self.assertTrue(
+                all(
+                    step["phrase_id"] in language_catalog.STARTER_PHRASE_IDS
+                    for step in lesson["steps"]
+                )
+            )
+
+    def test_saved_progress_survives_a_vanished_pack_file(self):
+        raw = json.loads((ROOT / "language-packs" / "fr.json").read_text(encoding="utf-8"))
+        raw["code"] = "eo"
+        raw["order"] = 50
+        raw["name"] = "Esperanto"
+        raw["native_name"] = "Esperanto"
+        raw["direction"] = "ltr"
+        raw["review_note"] = "Test-only pack data; not reviewed."
+        pack_dir = Path(self.tmp.name) / "vanish-packs"
+        pack_dir.mkdir()
+        pack_file = pack_dir / "eo.json"
+        pack_file.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        state_file = self.root / ".offgrid" / "command-center" / "learning.json"
+        with mock.patch.dict("os.environ", {"OFFGRID_LANGUAGE_PACKS_DIR": str(pack_dir)}):
+            language_packs.apply_selection(self.root, ["eo"])
+            lesson = self.course.start_lesson("daily", language="eo")
+            step = lesson["steps"][0]
+            self.course.answer(lesson["lesson_id"], 0, step["answer"])
+            language_packs.apply_selection(self.root, [])
+            pack_file.unlink()
+            es_lesson = self.course.start_lesson("daily", language="es")
+            self.course.answer(es_lesson["lesson_id"], 0, es_lesson["steps"][0]["answer"])
+            saved = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertIn("eo", saved["language"]["courses"])
+            eo_saved = saved["language"]["courses"]["eo"]
+            mastery = eo_saved["records"][step["phrase_id"]]["mastery"]
+            self.assertGreater(mastery, 0.0)
+            pack_file.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            language_packs.apply_selection(self.root, ["eo"])
+            restored = self.course.overview("eo")
+            self.assertEqual(restored["mastery"]["touched"], 1)
+            row = next(
+                item for item in restored["records"] if item["id"] == step["phrase_id"]
+            )
+            self.assertEqual(row["mastery"], mastery)
+
+    def test_failed_pack_write_does_not_remove_existing_packs(self):
+        language_packs.apply_selection(self.root, ["fr"])
+        with mock.patch.object(
+            language_packs,
+            "_write_installed",
+            side_effect=language_packs.PackError("disk full"),
+        ):
+            with self.assertRaises(language_packs.PackError):
+                language_packs.apply_selection(self.root, ["de"])
+        self.assertIn("fr", language_packs.installed_codes(self.root))
+        self.assertNotIn("de", language_packs.installed_codes(self.root))
 
     def test_export_keeps_progress_for_an_uninstalled_known_pack(self):
         language_packs.apply_selection(self.root, ["fr"])

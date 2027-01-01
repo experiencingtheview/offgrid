@@ -167,6 +167,7 @@ def _norm_text(value: Any, language: str = DEFAULT_LANGUAGE) -> str:
 
 _DETACHED = object()
 _PHRASE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+_PACK_CODE_RE = re.compile(r"^[a-z]{2,12}$")
 _DEFAULT_CATALOG: Optional[Any] = None
 
 
@@ -643,9 +644,9 @@ def normalize_language_state(
 
     Older single-course Spanish state (records, skills, history, active_lesson,
     daily and target at the top level) is migrated into ``courses["es"]``.
-    Courses for known optional packs stay saved while the pack is not
-    installed, so removing and reinstalling a pack keeps progress.  Unknown
-    junk codes are dropped.
+    Courses for optional packs stay saved while the pack is not installed or
+    its pack file is missing, so removing and reinstalling a pack keeps
+    progress.  Malformed junk codes are dropped.
     """
     base = _empty_state()
     if not isinstance(raw, Mapping):
@@ -670,9 +671,10 @@ def normalize_language_state(
     for code in sorted(
         str(key).strip().lower() for key in raw_courses if isinstance(key, str)
     ):
-        if code not in known or code in ordered:
+        if code in ordered:
             continue
-        ordered.append(code)
+        if code in known or _PACK_CODE_RE.match(code):
+            ordered.append(code)
     for code in ordered:
         if code in raw_courses and isinstance(raw_courses.get(code), Mapping):
             base["courses"][code] = _normalize_course(raw_courses[code], code, catalog)
