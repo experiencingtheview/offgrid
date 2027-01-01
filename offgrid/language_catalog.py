@@ -399,6 +399,31 @@ LANGUAGES: Tuple[Dict[str, Any], ...] = (
                  'speak-english': {'text': 'کیا آپ انگریزی بولتے ہیں؟',
                                    'say': 'kyaa aap un-GRAY-zee BOL-tay hain',
                                    'note': 'Female speaker: بولتی ہیں (BOL-tee hain).'}}},
+    {'code': 'pl',
+     'name': 'Polish',
+     'native_name': 'Polski',
+     'direction': 'ltr',
+     'content_status': 'starter-set-dictionary-checked',
+     'review_note': 'Polish starter set checked against dictionaries and reference guides; pan/pani forms used '
+                    'for polite address. Not reviewed by a native speaker; voice playback, speech recognition '
+                    'and model translation are unverified roadmap items.',
+     'phrases': {'help': {'text': 'Pomocy!', 'say': 'poh-MOH-tsih'},
+                 'i-need-help': {'text': 'Potrzebuję pomocy.', 'say': 'poh-tcheh-BOO-yeh poh-MOH-tsih'},
+                 'call-ambulance': {'text': 'Proszę wezwać karetkę!', 'say': 'PROH-sheh VEZ-vahch kah-RET-keh'},
+                 'doctor': {'text': 'Potrzebuję lekarza.', 'say': 'poh-tcheh-BOO-yeh leh-KAH-zhah'},
+                 'hospital': {'text': 'Gdzie jest szpital?', 'say': 'g-jeh yest SHPEET-ahl'},
+                 'medicine': {'text': 'Potrzebuję leku.', 'say': 'poh-tcheh-BOO-yeh LEH-koo'},
+                 'food': {'text': 'Potrzebuję jedzenia.', 'say': 'poh-tcheh-BOO-yeh yeh-DZEH-nyah'},
+                 'water': {'text': 'Gdzie mogę dostać wodę pitną?',
+                           'say': 'g-jeh MOH-geh DOH-stahch VOH-deh PEET-noh'},
+                 'lost': {'text': 'Zgubiłem się.',
+                          'say': 'zgoo-BEE-wem sheh',
+                          'note': 'Female speaker: Zgubiłam się (zgoo-BEE-wam sheh).'},
+                 'careful': {'text': 'Uwaga!', 'say': 'oo-VAH-gah'},
+                 'do-not-enter': {'text': 'Nie wchodzić.', 'say': 'nyeh FKHOH-jeetch'},
+                 'speak-english': {'text': 'Czy mówi pan po angielsku?',
+                                   'say': 'chih MOO-vee pahn poh ahn-GYEL-skoo',
+                                   'note': 'To a woman: Czy mówi pani po angielsku? (PAH-nee).'}}},
 )
 
 _BY_CODE: Dict[str, Dict[str, Any]] = {item["code"]: item for item in LANGUAGES}
