@@ -71,6 +71,32 @@ LANGUAGES: Tuple[Dict[str, Any], ...] = (
                  'careful': {'text': '小心！', 'say': 'shyow-shin'},
                  'do-not-enter': {'text': '不要进入。', 'say': 'boo-yow jeen-roo'},
                  'speak-english': {'text': '你会说英语吗？', 'say': 'nee hway shwaw ying-yoo mah'}}},
+    {'code': 'hi',
+     'name': 'Hindi',
+     'native_name': 'हिन्दी',
+     'direction': 'ltr',
+     'content_status': 'starter-set-dictionary-checked',
+     'review_note': 'Hindi starter set checked against dictionaries and reference guides. Not reviewed by a '
+                    'native speaker; voice playback, speech recognition and model translation are unverified '
+                    'roadmap items.',
+     'phrases': {'help': {'text': 'बचाओ!', 'say': 'buh-CHOW'},
+                 'i-need-help': {'text': 'मुझे मदद चाहिए।', 'say': 'moo-jhay muh-dud chah-hee-ay'},
+                 'call-ambulance': {'text': 'एम्बुलेंस बुलाइए!', 'say': 'em-boo-lens boo-lye-ay'},
+                 'doctor': {'text': 'मुझे डॉक्टर की ज़रूरत है।', 'say': 'moo-jhay dok-tur kee zuh-roo-rut hai'},
+                 'hospital': {'text': 'अस्पताल कहाँ है?', 'say': 'us-puh-taal kuh-haan hai'},
+                 'medicine': {'text': 'मुझे दवा चाहिए।', 'say': 'moo-jhay duh-waa chah-hee-ay'},
+                 'food': {'text': 'मुझे खाना चाहिए।', 'say': 'moo-jhay khaa-naa chah-hee-ay'},
+                 'water': {'text': 'पीने का पानी कहाँ मिलेगा?', 'say': 'pee-nay kaa paa-nee kuh-haan mi-lay-gaa'},
+                 'lost': {'text': 'मैं खो गया हूँ।',
+                          'say': 'main kho guh-yaa hoon',
+                          'note': 'Female speaker: मैं खो गई हूँ (main kho guh-ee hoon).'},
+                 'careful': {'text': 'सावधान!', 'say': 'saav-dhaan'},
+                 'do-not-enter': {'text': 'अंदर न जाएँ।',
+                                  'say': 'un-dur nuh jaa-ain',
+                                  'note': 'Sign form: प्रवेश न करें.'},
+                 'speak-english': {'text': 'क्या आप अंग्रेज़ी बोलते हैं?',
+                                   'say': 'kyaa aap un-gray-zee bol-tay hain',
+                                   'note': 'Female speaker: बोलती हैं (bol-tee hain).'}}},
 )
 
 _BY_CODE: Dict[str, Dict[str, Any]] = {item["code"]: item for item in LANGUAGES}
