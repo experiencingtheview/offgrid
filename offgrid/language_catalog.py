@@ -219,6 +219,27 @@ LANGUAGES: Tuple[Dict[str, Any], ...] = (
                  'do-not-enter': {'text': 'Не входить.', 'say': "nye fkhuh-DEET'"},
                  'speak-english': {'text': 'Вы говорите по-английски?',
                                    'say': 'vy guh-vuh-REE-tye puh-uhn-GLEE-skee'}}},
+    {'code': 'de',
+     'name': 'German',
+     'native_name': 'Deutsch',
+     'direction': 'ltr',
+     'content_status': 'starter-set-dictionary-checked',
+     'review_note': 'German starter set checked against dictionaries and reference guides. Not reviewed by a '
+                    'native speaker; voice playback, speech recognition and model translation are unverified '
+                    'roadmap items.',
+     'phrases': {'help': {'text': 'Hilfe!', 'say': 'HIL-fuh'},
+                 'i-need-help': {'text': 'Ich brauche Hilfe.', 'say': 'ikh BROW-khuh HIL-fuh'},
+                 'call-ambulance': {'text': 'Rufen Sie einen Krankenwagen!',
+                                    'say': 'ROO-fen zee EYE-nen KRANK-en-vah-gen'},
+                 'doctor': {'text': 'Ich brauche einen Arzt.', 'say': 'ikh BROW-khuh EYE-nen ARTST'},
+                 'hospital': {'text': 'Wo ist das Krankenhaus?', 'say': 'voh ist das KRANK-en-hows'},
+                 'medicine': {'text': 'Ich brauche Medizin.', 'say': 'ikh BROW-khuh meh-dee-TSEEN'},
+                 'food': {'text': 'Ich brauche Essen.', 'say': 'ikh BROW-khuh ESS-en'},
+                 'water': {'text': 'Wo bekomme ich Trinkwasser?', 'say': 'voh buh-KOM-muh ikh TRINK-vah-ser'},
+                 'lost': {'text': 'Ich habe mich verlaufen.', 'say': 'ikh HAH-buh mikh fehr-LOW-fen'},
+                 'careful': {'text': 'Vorsicht!', 'say': 'FOR-zikht'},
+                 'do-not-enter': {'text': 'Nicht betreten!', 'say': 'nikht buh-TRAY-ten'},
+                 'speak-english': {'text': 'Sprechen Sie Englisch?', 'say': 'SHPREKH-en zee ENG-lish'}}},
 )
 
 _BY_CODE: Dict[str, Dict[str, Any]] = {item["code"]: item for item in LANGUAGES}
