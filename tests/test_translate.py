@@ -1225,10 +1225,16 @@ class TranslationDocsTests(unittest.TestCase):
         self.assertNotIn("Spanish model translation is verified", flat)
 
     def test_packaging_lists_include_the_translation_doc(self):
-        for relative in ("offgrid/portable.py", "offgrid/_bundle.py", ".github/workflows/tests.yml"):
+        for relative in (
+            "offgrid/portable.py",
+            "offgrid/_bundle.py",
+            ".github/workflows/tests.yml",
+        ):
             with self.subTest(path=relative):
                 text = (ROOT / relative).read_text(encoding="utf-8")
                 self.assertIn("docs/TRANSLATION.md", text)
+        fullbundle = (ROOT / "offgrid" / "fullbundle.py").read_text(encoding="utf-8")
+        self.assertIn('"TRANSLATION.md"', fullbundle)
 
 
 if __name__ == "__main__":

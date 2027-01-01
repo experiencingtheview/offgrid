@@ -62,6 +62,7 @@ DOC_ASSETS = (
     "CODING_BENCHMARK.md",
     "WHATS_NEW.md",
     "PANIC.md",
+    "TRANSLATION.md",
 )
 _CURRENT_STAGE = None
 
