@@ -240,6 +240,27 @@ LANGUAGES: Tuple[Dict[str, Any], ...] = (
                  'careful': {'text': 'Vorsicht!', 'say': 'FOR-zikht'},
                  'do-not-enter': {'text': 'Nicht betreten!', 'say': 'nikht buh-TRAY-ten'},
                  'speak-english': {'text': 'Sprechen Sie Englisch?', 'say': 'SHPREKH-en zee ENG-lish'}}},
+    {'code': 'ja',
+     'name': 'Japanese',
+     'native_name': '日本語',
+     'direction': 'ltr',
+     'content_status': 'starter-set-dictionary-checked',
+     'review_note': 'Japanese starter set checked against dictionaries and reference guides. Not reviewed by a '
+                    'native speaker; voice playback, speech recognition and model translation are unverified '
+                    'roadmap items.',
+     'phrases': {'help': {'text': '助けて！', 'say': 'tah-soo-keh-teh'},
+                 'i-need-help': {'text': '助けが必要です。', 'say': 'tah-soo-keh gah hee-tsoo-yoh deh-soo'},
+                 'call-ambulance': {'text': '救急車を呼んでください。', 'say': 'kyoo-kyoo-shah oh yohn-deh koo-dah-sigh'},
+                 'doctor': {'text': '医者が必要です。', 'say': 'ee-shah gah hee-tsoo-yoh deh-soo'},
+                 'hospital': {'text': '病院はどこですか？', 'say': 'byoh-een wah doh-koh deh-soo kah'},
+                 'medicine': {'text': '薬が必要です。', 'say': 'koo-soo-ree gah hee-tsoo-yoh deh-soo'},
+                 'food': {'text': '食べ物が必要です。', 'say': 'tah-beh-moh-noh gah hee-tsoo-yoh deh-soo'},
+                 'water': {'text': '飲み水はどこで手に入りますか？',
+                           'say': 'noh-mee-mee-zoo wah doh-koh deh teh nee high-ree-mahs kah'},
+                 'lost': {'text': '道に迷いました。', 'say': 'mee-chee nee mah-yoy-mah-shee-tah'},
+                 'careful': {'text': '気をつけて！', 'say': 'kee oh tsoo-keh-teh'},
+                 'do-not-enter': {'text': '入ってはいけません。', 'say': 'hah-eet-teh wah ee-keh-mah-sen'},
+                 'speak-english': {'text': '英語を話せますか？', 'say': 'ay-goh oh hah-nah-seh-mahs kah'}}},
 )
 
 _BY_CODE: Dict[str, Dict[str, Any]] = {item["code"]: item for item in LANGUAGES}
