@@ -46,7 +46,7 @@ Issues = "https://github.com/experiencingtheview/offgrid/issues"
 packages = ["offgrid"]
 
 [tool.setuptools.package-data]
-offgrid = ["web/*", "web/phone/*", "web/control/*"]
+offgrid = ["web/*", "web/phone/*", "web/control/*", "web/assets/characters/scout/*", "web/assets/characters/pete/*"]
 
 [tool.setuptools.dynamic]
 version = { attr = "offgrid.__version__" }

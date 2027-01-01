@@ -386,7 +386,27 @@ class HttpProtocolTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("javascript", headers.get("Content-Type", ""))
         self.assertIn(b"/api/onboarding", body)
-        for path in ("/api/unknown", "/unknown.txt", "/../README.md", "/..%2foffgrid%2fcli.py", "/.hidden"):
+        asset_root = Path(__file__).resolve().parents[1] / "offgrid" / "web" / "assets" / "characters"
+        for relative in (
+            "scout/scout-master-fixed-eyes.webp",
+            "scout/scout-teacher.webp",
+            "pete/pistol-pete-portrait.webp",
+        ):
+            status, headers, body = self.call("GET", "/assets/characters/" + relative)
+            self.assertEqual(status, 200, relative)
+            self.assertEqual(headers.get("Content-Type"), "image/webp")
+            self.assertEqual(body, (asset_root / relative).read_bytes())
+        for path in (
+            "/api/unknown",
+            "/unknown.txt",
+            "/../README.md",
+            "/..%2foffgrid%2fcli.py",
+            "/.hidden",
+            "/assets/../README.md",
+            "/assets/%2e%2e/README.md",
+            "/assets/characters/../control/control.js",
+            "/assets/characters/missing.webp",
+        ):
             status, headers, data = self.json_call("GET", path)
             self.assertEqual(status, 404, path)
             self.assertFalse(data["ok"])

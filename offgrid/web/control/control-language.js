@@ -10,6 +10,24 @@
 
   let languagePackBusy = false;
 
+  const languageScoutArt = {
+    idle: "./assets/characters/scout/scout-master-fixed-eyes.webp",
+    teaching: "./assets/characters/scout/scout-teacher.webp",
+    correct: "./assets/characters/scout/scout-thumbs-up.webp",
+    wrong: "./assets/characters/scout/scout-expr-confused.webp",
+    complete: "./assets/characters/scout/scout-expr-celebrating.webp"
+  };
+
+  const setLanguageScout = (mood) => {
+    const key = languageScoutArt[mood] ? mood : "idle";
+    state.languageScoutMood = key;
+    const image = byId("language-scout");
+    if (!image) return;
+    const src = languageScoutArt[key];
+    if (image.getAttribute("src") !== src) image.setAttribute("src", src);
+    image.dataset.mood = key;
+  };
+
   const languageCourse = () => {
     const info = state.language && typeof state.language === "object" ? state.language : {};
     return info.course && typeof info.course === "object" ? info.course : {};
@@ -320,6 +338,9 @@
   const renderLanguage = (data) => {
     const info = data && typeof data === "object" ? data : {};
     state.language = info;
+    if (!state.languageLesson && state.languageScoutMood !== "complete") {
+      setLanguageScout("idle");
+    }
     const course = info.course && typeof info.course === "object" ? info.course : {};
     const code = String(course.target_language || info.selected_language || state.languageCode || "es");
     state.languageCode = code;
@@ -426,6 +447,7 @@
     const lesson = state.languageLesson;
     const panel = byId("language-lesson");
     if (!lesson || !panel) return;
+    setLanguageScout("teaching");
     const steps = languageStepList(lesson);
     const index = Math.max(0, Math.min(Number(state.languageStep || 0), steps.length - 1));
     state.languageStep = index;
@@ -629,6 +651,7 @@
       if (result && result.hint && !result.correct) parts.push(String(result.hint));
       if (result && result.correct) {
         setLanguageFeedback(parts.join(" "), "good");
+        setLanguageScout(result.completed ? "complete" : "correct");
         lockLanguageInputs();
         state.languageLastResult = result;
         const next = byId("language-next");
@@ -642,6 +665,7 @@
         }
       } else {
         setLanguageFeedback(parts.join(" "), "bad");
+        setLanguageScout("wrong");
       }
     } catch (error) {
       setError("language-error", friendlyApiError(error, "The answer could not be checked."));
@@ -675,6 +699,7 @@
       const fill = byId("language-progress");
       if (fill) fill.style.width = "100%";
       setLanguageFeedback(languageTr("Lesson complete. Progress saved locally."), "good");
+      setLanguageScout("complete");
       const next = byId("language-next");
       if (next) next.hidden = true;
       state.languageLesson = null;
@@ -735,6 +760,7 @@
 
   const resetLanguageLesson = () => {
     state.languageLesson = null;
+    setLanguageScout("idle");
     state.languageLessonId = "";
     state.languageAnswers = {};
     state.languageLastResult = null;

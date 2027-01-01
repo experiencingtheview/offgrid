@@ -481,12 +481,26 @@ service, telemetry or browser storage.
   honesty notes have human-written Spanish entries in
   `offgrid/web/control/control-i18n.js`. Lesson prompts and phrase text stay
   in English and the target language as learning content.
+* **Scout guide art:** the Language lab shows Scout from the canonical
+  asset folder `offgrid/web/assets/characters/scout/`. The fixed-eyes master
+  is the default and the lab switches to the real `scout-teacher`,
+  `scout-thumbs-up`, `scout-expr-confused` and `scout-expr-celebrating` WebP
+  files during lessons. There is no placeholder fallback. The same
+  `offgrid/web/assets/characters/` tree also holds every Scout pose, costume,
+  caricature and expression plus `pete/` for Pistol Pete (portrait, Pete and
+  Scout, and the laughing face reference). The Command Center serves these
+  files read-only at `/assets/characters/...` from `offgrid/web/assets/`, and
+  the wheel package data includes both asset folders. Other screens (phone
+  companion and panic UI) load the same files from this repository folder.
 * **Files and routes:** `offgrid/language_packs.py` (pack format, validation,
   install/remove, plain sizes, tier metadata), `offgrid/language_catalog.py`
   (built-in Spanish + installed pack registration), `language-packs/*.json`
   (one optional data file per language), `offgrid/language_course.py`,
   `offgrid/web/setup.{html,js,css}` (first-run pack picker),
-  `offgrid/web/control/control-language.js` (Language packs list),
+  `offgrid/web/control/control-language.js` (Language packs list and Scout
+  guide states), `offgrid/web/control/control.css`, `offgrid/control_http.py`
+  (`/assets/...` read-only static route), `offgrid/web/assets/characters/`
+  (canonical Scout and Pistol Pete WebP art),
   `GET /api/language?lang=<code>`, `POST /api/language/start` (accepts
   `language`), `POST /api/language/answer` and `GET/POST /api/language-packs`
   (POST body `{"selected": [codes]}` sets the installed optional packs).
@@ -501,7 +515,9 @@ service, telemetry or browser storage.
   local storage, pack validation and tier schema, plain sizes, install and
   removal with progress kept in `learning.json` and reinstalled state
   restored, data-only pack registration, routes, UI wiring and docs;
-  `tests/test_easy.py` covers the setup picker status and route.
+  `tests/test_easy.py` covers the setup picker status and route;
+  `tests/test_control_web_assets.py` covers the canonical character asset set,
+  wheel package data and the Scout image wiring.
 
 ## Where the content lives
 

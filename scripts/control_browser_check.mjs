@@ -739,6 +739,27 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
         "the Language lab overview and language pack list to load on the Learn view",
         timeoutMs
       );
+      const scoutIdle = await evaluate(
+        cdp,
+        `(async () => {
+          const waitUntil = async (test, label) => {
+            const deadline = Date.now() + 20000;
+            while (Date.now() < deadline) {
+              if (test()) return true;
+              await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            return label;
+          };
+          const image = document.getElementById('language-scout');
+          if (!image) return { ok: false, step: 'missing node' };
+          const loaded = await waitUntil(() => image.complete && image.naturalWidth > 0 && image.getAttribute('src') === './assets/characters/scout/scout-master-fixed-eyes.webp', 'scout idle image');
+          if (loaded !== true) return { ok: false, step: 'idle load', detail: loaded, src: image.getAttribute('src') };
+          return { ok: true, src: image.getAttribute('src'), width: image.naturalWidth, height: image.naturalHeight, mood: image.dataset.mood || '' };
+        })()`
+      );
+      if (!scoutIdle || scoutIdle.ok !== true || scoutIdle.width < 64 || scoutIdle.height < 64) {
+        throw new Error("the Language lab Scout image did not load: " + JSON.stringify(scoutIdle || {}));
+      }
       const packPicker = await evaluate(
         cdp,
         `(async () => {
@@ -875,10 +896,12 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
             const reveal = attrs('language-reveal-text');
             const input = attrs('language-write-input');
             const options = document.querySelectorAll('#language-options .language-option');
-            return Boolean(panel && !panel.hidden && source.dir === 'rtl' && source.lang === 'ar' && reveal.dir === 'rtl' && reveal.lang === 'ar' && input.dir === 'rtl' && input.lang === 'ar' && options.length >= 2);
+            const scout = document.getElementById('language-scout');
+            return Boolean(panel && !panel.hidden && source.dir === 'rtl' && source.lang === 'ar' && reveal.dir === 'rtl' && reveal.lang === 'ar' && input.dir === 'rtl' && input.lang === 'ar' && options.length >= 2 && scout && scout.getAttribute('src') === './assets/characters/scout/scout-teacher.webp' && scout.dataset.mood === 'teaching' && scout.complete && scout.naturalWidth > 0);
           }, 'arabic lesson');
           if (started !== true) return { ok: false, step: 'lesson', detail: started };
           const options = Array.from(document.querySelectorAll('#language-options .language-option'));
+          const scout = document.getElementById('language-scout');
           return {
             ok: true,
             source: attrs('language-source'),
@@ -886,6 +909,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
             input: attrs('language-write-input'),
             prompt: attrs('language-prompt'),
             optionDirs: options.map((button) => (button.getAttribute('dir') || '') + '/' + (button.getAttribute('lang') || '')),
+            scout: { src: scout.getAttribute('src'), mood: scout.dataset.mood || '', width: scout.naturalWidth, height: scout.naturalHeight },
           };
         })()`
       );
@@ -898,10 +922,19 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
       ) {
         throw new Error("the Arabic lesson drill attributes are wrong: " + JSON.stringify(arabicLesson));
       }
+      if (
+        !arabicLesson.scout ||
+        arabicLesson.scout.src !== "./assets/characters/scout/scout-teacher.webp" ||
+        arabicLesson.scout.mood !== "teaching" ||
+        arabicLesson.scout.width < 64 ||
+        arabicLesson.scout.height < 64
+      ) {
+        throw new Error("the Language lab Scout lesson image is wrong: " + JSON.stringify(arabicLesson.scout || {}));
+      }
       await cdp.send("Page.reload", { ignoreCache: true });
       await waitFor(
         cdp,
-        "document.readyState === 'complete' && !!document.getElementById('app-shell') && !!document.getElementById('language-select') && document.getElementById('language-select').value === 'ar' && document.getElementById('language-select').options.length === 17 && document.querySelectorAll('#language-mastery > *').length === 12 && !!document.getElementById('language-lesson') && !document.getElementById('language-lesson').hidden && document.getElementById('language-source').getAttribute('dir') === 'rtl' && document.getElementById('language-source').getAttribute('lang') === 'ar'",
+        "document.readyState === 'complete' && !!document.getElementById('app-shell') && !!document.getElementById('language-select') && document.getElementById('language-select').value === 'ar' && document.getElementById('language-select').options.length === 17 && document.querySelectorAll('#language-mastery > *').length === 12 && !!document.getElementById('language-lesson') && !document.getElementById('language-lesson').hidden && document.getElementById('language-source').getAttribute('dir') === 'rtl' && document.getElementById('language-source').getAttribute('lang') === 'ar' && !!document.getElementById('language-scout') && document.getElementById('language-scout').getAttribute('src') === './assets/characters/scout/scout-teacher.webp' && document.getElementById('language-scout').complete && document.getElementById('language-scout').naturalWidth > 0",
         "the Language lab to resume the Arabic course after reload",
         timeoutMs
       );
@@ -918,7 +951,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
       if (!returnedToSpanish) throw new Error("the Language lab selector was missing after reload");
       await waitFor(
         cdp,
-        "document.getElementById('language-select').value === 'es' && document.querySelectorAll('#language-mastery > *').length === 33",
+        "document.getElementById('language-select').value === 'es' && document.querySelectorAll('#language-mastery > *').length === 33 && !!document.getElementById('language-scout') && document.getElementById('language-scout').getAttribute('src') === './assets/characters/scout/scout-master-fixed-eyes.webp' && document.getElementById('language-scout').complete && document.getElementById('language-scout').naturalWidth > 0",
         "the Language lab to return to Spanish after reload",
         timeoutMs
       );

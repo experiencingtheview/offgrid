@@ -1092,8 +1092,11 @@ class LanguageUiTests(unittest.TestCase):
             "language-packs-panel",
             "language-pack-list",
             "language-pack-status",
+            "language-scout",
         ):
             self.assertIn('id="%s"' % ident, index)
+        self.assertIn('src="./assets/characters/scout/scout-master-fixed-eyes.webp"', index)
+        self.assertNotIn("onerror", index)
         for marker in (
             "/api/language",
             "/api/language/start",
@@ -1102,6 +1105,13 @@ class LanguageUiTests(unittest.TestCase):
             "renderLanguagePacks",
             "setLanguagePacks",
             "languageTierLabel",
+            "setLanguageScout",
+            "languageScoutArt",
+            "scout-master-fixed-eyes.webp",
+            "scout-teacher.webp",
+            "scout-thumbs-up.webp",
+            "scout-expr-confused.webp",
+            "scout-expr-celebrating.webp",
             "size_text",
             "dataset: { packCode",
             "Remove pack",
@@ -1134,15 +1144,19 @@ class LanguageUiTests(unittest.TestCase):
             "http://",
             "https://",
             "console.log",
+            "onerror",
         ):
             self.assertNotIn(forbidden, script)
         self.assertIn(".language-panel", css)
+        self.assertIn(".language-scout-card", css)
+        self.assertIn(".language-scout-art", css)
         self.assertIn(".language-lesson", css)
         self.assertIn(".language-options", css)
         self.assertIn('.language-panel [dir="rtl"] { text-align: right; unicode-bidi: isolate; }', css)
         self.assertIn('.language-options .language-option[dir="rtl"] { text-align: right; justify-content: flex-end; }', css)
         for key, value in {
             "Language lab": "Laboratorio de idiomas",
+            "Scout": "Scout",
             "Language packs": "Paquetes de idiomas",
             "Add pack": "Agregar paquete",
             "Remove pack": "Quitar paquete",

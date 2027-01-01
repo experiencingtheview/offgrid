@@ -474,6 +474,7 @@
     "Topic to add to order": "Tema para añadir al orden",
     "Offline phrase drills": "Ejercicios de frases sin conexión",
     "Language lab": "Laboratorio de idiomas",
+    "Scout": "Scout",
     "Learn practical phrases for emergencies, medical help, travel and safety from the offline phrasebook. Spanish is always included; add or remove optional language packs below. No account, model or network is needed.":
       "Aprenda frases prácticas para emergencias, ayuda médica, viajes y seguridad con el libro de frases sin conexión. El español siempre se incluye; agregue o quite paquetes de idiomas opcionales abajo. No se necesita cuenta, modelo ni red.",
     "Language packs": "Paquetes de idiomas",
