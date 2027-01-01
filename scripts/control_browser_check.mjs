@@ -732,6 +732,14 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
       "the " + view + " view to open",
       timeoutMs
     );
+    if (view === "learn") {
+      await waitFor(
+        cdp,
+        "document.querySelectorAll('#language-groups > *').length === 4 && document.querySelectorAll('#language-mastery > *').length === 33",
+        "the Language lab overview to load on the Learn view",
+        timeoutMs
+      );
+    }
     await recordAccessibility("view " + view);
     const focusAfterView = await evaluate(
       cdp,

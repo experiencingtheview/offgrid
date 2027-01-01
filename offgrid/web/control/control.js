@@ -1419,10 +1419,7 @@
       }
       await refreshPeerSettings();
       if (state.activeView === "home") await loadHome();
-      if (state.activeView === "learn") {
-        await loadLearning();
-        if (typeof loadLanguage === "function") await loadLanguage();
-      }
+      if (state.activeView === "learn") await loadView("learn");
       if (state.activeView === "system") await loadSystem();
     } catch (error) {
       setError("onboarding-error", friendlyApiError(error, "Setup could not be saved."));

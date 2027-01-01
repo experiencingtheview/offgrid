@@ -23,8 +23,10 @@
     if (streakNode && Number(p.streak_grace_remaining || 0) > 0) {
       streakNode.title = "One missed day can be bridged without losing your streak.";
     }
-    const due = Array.isArray(p.due_reviews) ? p.due_reviews.length : Number(p.due_reviews || 0);
-    setText("learn-due", Number.isFinite(due) ? due : 0);
+    if (p.due_reviews !== undefined) {
+      const due = Array.isArray(p.due_reviews) ? p.due_reviews.length : Number(p.due_reviews || 0);
+      setText("learn-due", Number.isFinite(due) ? due : 0);
+    }
   };
 
   const masteryStateLabel = (row) => {

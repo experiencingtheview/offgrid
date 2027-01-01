@@ -534,7 +534,7 @@ All notable changes to OffGrid are recorded here.
 
 ### Fixed
 
-- Language lab fixes from the real-phone check: the panel now loads right after first-run setup, the shared Learn XP, level and streak update as drills are answered and the lesson completes, and accent-tolerant writing feedback no longer repeats "Correct." or doubles sentence periods. Reading and writing drills were checked in Chrome on a real Android phone (DOOGEE S41 Max) against the phone-hosted Command Center, so their `verified_on_phone` flag is true; listening and speaking stay false because local speech (no voice model installed) and speech recognition could not run.
+- Language lab fixes from the real-phone check: the panel now loads right after first-run setup, the shared Learn XP, level and streak header refreshes from each drill answer and on lesson completion, and accent-tolerant writing feedback no longer repeats "Correct." or doubles sentence periods. Reading and writing drills were checked in Chrome on a real Android phone (DOOGEE S41 Max) against the phone-hosted Command Center, so their `verified_on_phone` flag is true; listening and speaking stay false because local speech (no voice model installed) and speech recognition could not run.
 - The post-deploy site health probe now reads the artifact size from a header-only GET when the edge omits `Content-Length` on the HEAD response, so a healthy deployment is not reported as an incomplete validator. A failed fallback GET is reported as an artifact alert.
 - Field-pack installs now use OS file locks instead of a timestamped lock file, so a crashed install cannot leave a stale lock or race a new install.
 - The Studio recall and guides browser tests wait for the deferred Studio

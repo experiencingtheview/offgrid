@@ -395,11 +395,7 @@
           "language-daily",
           Number(daily.lessons_completed || 0) + " / " + Number(daily.target || 1)
         );
-        if (typeof updateLearnStats === "function") {
-          const dueNode = byId("learn-due");
-          const dueNow = dueNode ? Number(dueNode.textContent || 0) : 0;
-          updateLearnStats({ ...result.progress, due_reviews: Number.isFinite(dueNow) ? dueNow : 0 });
-        }
+        if (typeof updateLearnStats === "function") updateLearnStats(result.progress);
       }
       const parts = [];
       if (result && result.feedback) parts.push(String(result.feedback));

@@ -9,7 +9,7 @@ No model, network, account, telemetry or browser storage is used.  Listening
 drills play the phrase with the local voice helper when one is installed and
 otherwise fall back to the written pronunciation guide.  Speaking drills are
 self-checks.  A Spanish voice and speech recognition are not verified on
-phone hardware in this round, and the payload says so.
+phone hardware, and the payload says so.
 """
 
 from __future__ import annotations

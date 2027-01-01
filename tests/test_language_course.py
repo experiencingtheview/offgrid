@@ -422,19 +422,18 @@ class LanguageUiTests(unittest.TestCase):
             self.assertIn('"%s": "%s"' % (key, value), catalog)
         self.assertIn("bindLanguage();", (CONTROL / "control-init.js").read_text(encoding="utf-8"))
         control_script = (CONTROL / "control.js").read_text(encoding="utf-8")
-        self.assertGreaterEqual(
-            control_script.count('if (typeof loadLanguage === "function") await loadLanguage();'),
-            2,
-        )
+        load_view_block = control_script.split("const loadView = async", 1)[1].split("const showView = ", 1)[0]
+        self.assertIn('if (typeof loadLanguage === "function") await loadLanguage();', load_view_block)
         onboarding_block = control_script.split("const submitOnboarding = async", 1)[1].split(
             "const bindOnboarding = ", 1
         )[0]
-        self.assertIn('if (typeof loadLanguage === "function") await loadLanguage();', onboarding_block)
-        self.assertIn("updateLearnStats({ ...result.progress", script)
+        self.assertIn('if (state.activeView === "learn") await loadView("learn");', onboarding_block)
+        self.assertIn("updateLearnStats(result.progress);", script)
         self.assertIn("await loadLearning();", script.split("const finishLanguageStep = async", 1)[1].split("const playLanguageAudio", 1)[0])
         learn_script = (CONTROL / "control-learn.js").read_text(encoding="utf-8")
         self.assertEqual(learn_script.count("if (typeof resetLanguageLesson === \"function\") resetLanguageLesson();"), 2)
         self.assertEqual(learn_script.count("if (typeof loadLanguage === \"function\") await loadLanguage();"), 2)
+        self.assertIn("if (p.due_reviews !== undefined) {", learn_script)
         self.assertIn("languageTr(String(honesty.phone_note))", script)
         for key in ("Emergency help", "Medical", "Travel essentials", "Safety", "practice", "mastered"):
             self.assertIn('"%s":' % key, catalog)
