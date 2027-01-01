@@ -147,6 +147,30 @@ LANGUAGES: Tuple[Dict[str, Any], ...] = (
                  'speak-english': {'text': 'هل تتحدث الإنجليزية؟',
                                    'say': 'hal ta-ta-HAD-dath al-in-jlee-ZEE-ya',
                                    'note': 'Female: هل تتحدثين الإنجليزية؟'}}},
+    {'code': 'bn',
+     'name': 'Bengali',
+     'native_name': 'বাংলা',
+     'direction': 'ltr',
+     'content_status': 'starter-set-dictionary-checked',
+     'review_note': 'Bengali starter set checked against dictionaries and reference guides; water wording uses '
+                    'West Bengal usage. Not reviewed by a native speaker; voice playback, speech recognition and '
+                    'model translation are unverified roadmap items.',
+     'phrases': {'help': {'text': 'বাঁচাও!',
+                          'say': 'BAH-chow',
+                          'note': 'Polite form: সাহায্য করুন! (SHAH-haj-joh ko-roon).'},
+                 'i-need-help': {'text': 'আমার সাহায্য দরকার।', 'say': 'AH-mar SHAH-haj-joh DOR-kar'},
+                 'call-ambulance': {'text': 'অ্যাম্বুলেন্স ডাকুন!', 'say': 'AM-byoo-lens DAH-koon'},
+                 'doctor': {'text': 'আমার ডাক্তার দরকার।', 'say': 'AH-mar DAK-tar DOR-kar'},
+                 'hospital': {'text': 'হাসপাতাল কোথায়?', 'say': 'HASH-pa-tal KO-thay'},
+                 'medicine': {'text': 'আমার ওষুধ দরকার।', 'say': 'AH-mar OH-shudh DOR-kar'},
+                 'food': {'text': 'আমার খাবার দরকার।', 'say': 'AH-mar KHAH-bar DOR-kar'},
+                 'water': {'text': 'পান করার পানি কোথায় পাব?',
+                           'say': 'PAAN KOH-rar PAH-nee KO-thay PAH-bo',
+                           'note': 'West Bengal uses জল for water.'},
+                 'lost': {'text': 'আমি হারিয়ে গেছি।', 'say': 'AH-mee HAH-ree-yay GAY-chee'},
+                 'careful': {'text': 'সাবধান!', 'say': 'SHAB-dhan'},
+                 'do-not-enter': {'text': 'ভিতরে যাবেন না।', 'say': 'BHI-to-ray JAH-ben NAH'},
+                 'speak-english': {'text': 'আপনি কি ইংরেজি বলেন?', 'say': 'AP-nee kee ING-reh-jee BO-len'}}},
 )
 
 _BY_CODE: Dict[str, Dict[str, Any]] = {item["code"]: item for item in LANGUAGES}
