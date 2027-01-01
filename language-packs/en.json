@@ -1,0 +1,202 @@
+{
+  "format": "offgrid.language-pack/1",
+  "pack_version": 1,
+  "code": "en",
+  "order": 2,
+  "name": "English",
+  "native_name": "English",
+  "direction": "ltr",
+  "content_status": "phrasebook-source-language",
+  "review_note": "English phrases come from the human-written OffGrid phrasebook (reviewed 2026-12-30). English target drills are offline text; voice playback, speech recognition and model translation are unverified on a real phone for English.",
+  "tiers": {
+    "1": {
+      "title": "Survival phrases",
+      "phrases": {
+        "help": {
+          "text": "Help!",
+          "say": "Help!",
+          "note": "English source phrase; read it as written."
+        },
+        "emergency": {
+          "text": "It is an emergency.",
+          "say": "It is an emergency.",
+          "note": "English source phrase; read it as written."
+        },
+        "call-police": {
+          "text": "Call the police.",
+          "say": "Call the police.",
+          "note": "English source phrase; read it as written."
+        },
+        "call-ambulance": {
+          "text": "Call an ambulance.",
+          "say": "Call an ambulance.",
+          "note": "English source phrase; read it as written."
+        },
+        "call-fire": {
+          "text": "Call the fire department.",
+          "say": "Call the fire department.",
+          "note": "English source phrase; read it as written."
+        },
+        "i-need-help": {
+          "text": "I need help.",
+          "say": "I need help.",
+          "note": "English source phrase; read it as written."
+        },
+        "accident": {
+          "text": "There is an accident.",
+          "say": "There is an accident.",
+          "note": "English source phrase; read it as written."
+        },
+        "stay-with-me": {
+          "text": "Please stay with me.",
+          "say": "Please stay with me.",
+          "note": "English source phrase; read it as written."
+        },
+        "hurt": {
+          "text": "I am hurt.",
+          "say": "I am hurt.",
+          "note": "English source phrase; read it as written."
+        },
+        "chest-pain": {
+          "text": "I have chest pain.",
+          "say": "I have chest pain.",
+          "note": "English source phrase; read it as written."
+        },
+        "cannot-breathe": {
+          "text": "I cannot breathe well.",
+          "say": "I cannot breathe well.",
+          "note": "English source phrase; read it as written."
+        },
+        "allergic-penicillin": {
+          "text": "I am allergic to penicillin.",
+          "say": "I am allergic to penicillin.",
+          "note": "English source phrase; read it as written."
+        },
+        "medicine": {
+          "text": "I need medicine.",
+          "say": "I need medicine.",
+          "note": "English source phrase; read it as written."
+        },
+        "hospital": {
+          "text": "Where is the hospital?",
+          "say": "Where is the hospital?",
+          "note": "English source phrase; read it as written."
+        },
+        "doctor": {
+          "text": "I need a doctor.",
+          "say": "I need a doctor.",
+          "note": "English source phrase; read it as written."
+        },
+        "water": {
+          "text": "Where can I get drinking water?",
+          "say": "Where can I get drinking water?",
+          "note": "English source phrase; read it as written."
+        },
+        "unsafe-water": {
+          "text": "This water is not safe to drink.",
+          "say": "This water is not safe to drink.",
+          "note": "English source phrase; read it as written."
+        },
+        "food": {
+          "text": "I need food.",
+          "say": "I need food.",
+          "note": "English source phrase; read it as written."
+        },
+        "cannot-eat": {
+          "text": "I cannot eat this food.",
+          "say": "I cannot eat this food.",
+          "note": "English source phrase; read it as written."
+        },
+        "shelter": {
+          "text": "I need shelter.",
+          "say": "I need shelter.",
+          "note": "English source phrase; read it as written."
+        },
+        "sleep": {
+          "text": "Where can we sleep tonight?",
+          "say": "Where can we sleep tonight?",
+          "note": "English source phrase; read it as written."
+        },
+        "cold": {
+          "text": "It is too cold.",
+          "say": "It is too cold.",
+          "note": "English source phrase; read it as written."
+        },
+        "safe-place": {
+          "text": "Is this place safe?",
+          "say": "Is this place safe?",
+          "note": "English source phrase; read it as written."
+        },
+        "lost": {
+          "text": "I am lost.",
+          "say": "I am lost.",
+          "note": "English source phrase; read it as written."
+        },
+        "nearest-town": {
+          "text": "Where is the nearest town?",
+          "say": "Where is the nearest town?",
+          "note": "English source phrase; read it as written."
+        },
+        "show-map": {
+          "text": "Please show me on the map.",
+          "say": "Please show me on the map.",
+          "note": "English source phrase; read it as written."
+        },
+        "road-north": {
+          "text": "Which road goes north?",
+          "say": "Which road goes north?",
+          "note": "English source phrase; read it as written."
+        },
+        "fire": {
+          "text": "There is a fire.",
+          "say": "There is a fire.",
+          "note": "English source phrase; read it as written."
+        },
+        "building-unsafe": {
+          "text": "The building is not safe.",
+          "say": "The building is not safe.",
+          "note": "English source phrase; read it as written."
+        },
+        "do-not-enter": {
+          "text": "Do not enter.",
+          "say": "Do not enter.",
+          "note": "English source phrase; read it as written."
+        },
+        "careful": {
+          "text": "Careful!",
+          "say": "Careful!",
+          "note": "English source phrase; read it as written."
+        },
+        "do-not-understand": {
+          "text": "I do not understand.",
+          "say": "I do not understand.",
+          "note": "English source phrase; read it as written."
+        },
+        "speak-english": {
+          "text": "Do you speak English?",
+          "say": "Do you speak English?",
+          "note": "English source phrase; read it as written."
+        }
+      }
+    },
+    "2": {
+      "title": "Everyday vocabulary and sentence building",
+      "vocabulary": [],
+      "sentence_building": [],
+      "note": "No verified Tier 2 content is available yet. Only Tier 1 is shipped."
+    },
+    "3": {
+      "title": "Grammar and conversation practice",
+      "grammar": [],
+      "conversation": [],
+      "note": "No verified Tier 3 content is available yet. Only Tier 1 is shipped."
+    },
+    "4": {
+      "title": "Fluency practice",
+      "dialogues": [],
+      "listening": [],
+      "free_form": [],
+      "note": "No verified Tier 4 content is available yet. Only Tier 1 is shipped."
+    }
+  }
+}

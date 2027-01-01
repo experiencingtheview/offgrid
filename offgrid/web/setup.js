@@ -17,6 +17,9 @@
   const languagePacks = document.getElementById("language-packs");
   const languagePackOptions = document.getElementById("language-pack-options");
   const languagePackStatus = document.getElementById("language-pack-status");
+  const setupLanguageStep = document.getElementById("setup-language-step");
+  const setupLanguageSelect = document.getElementById("setup-language-select");
+  const setupLanguageNote = document.getElementById("setup-language-note");
   const recheck = document.getElementById("recheck");
   const endpoint = document.getElementById("endpoint");
   const connect = document.getElementById("connect");
@@ -36,9 +39,36 @@
   let modelFingerprint = "";
   let packFingerprint = "";
   let packBusy = false;
+  let packInstalled = [];
+  let languageFingerprint = "";
+  let languageChoices = [];
+  let languageBusy = false;
   let lastPreflight = "";
   let lastStage = "";
   let copyTimer = 0;
+
+  function tr(value) {
+    const i18n = window.OffGridSetupI18n;
+    return i18n && typeof i18n.t === "function" ? i18n.t(value) : String(value == null ? "" : value);
+  }
+
+  function applyI18n(language) {
+    const i18n = window.OffGridSetupI18n;
+    if (i18n && typeof i18n.apply === "function") {
+      i18n.apply(document.body, language || "en");
+    }
+  }
+
+  function setLanguageNote(message) {
+    if (!setupLanguageNote) return;
+    setupLanguageNote.textContent = String(message || "");
+    applyI18n(languageForStatus());
+  }
+
+  let lastStatusLanguage = "en";
+  function languageForStatus() {
+    return lastStatusLanguage;
+  }
 
   async function api(path, method, payload) {
     const response = await fetch(path, {
@@ -201,6 +231,7 @@
       1: "Tier 1 · survival phrases",
       2: "Tier 2 · vocabulary and sentence building",
       3: "Tier 3 · grammar and conversation practice",
+      4: "Tier 4 · fluency practice",
     };
     const available = tiers
       .filter((item) => item && item.available)
@@ -213,6 +244,82 @@
     return text;
   }
 
+  function renderSetupLanguage(status) {
+    if (!setupLanguageSelect) return;
+    const payload = status && status.language_packs && typeof status.language_packs === "object"
+      ? status.language_packs
+      : null;
+    if (!payload) {
+      if (setupLanguageStep) setupLanguageStep.hidden = false;
+      return;
+    }
+    const choices = Array.isArray(payload.language_choices) ? payload.language_choices : [];
+    const current = String(payload.install_language || "en");
+    lastStatusLanguage = current;
+    const fingerprint = JSON.stringify({
+      current,
+      choices: choices.map((item) => [
+        item.code, item.name, item.native_name, Boolean(item.is_base), Boolean(item.installed),
+      ]),
+    });
+    const active = document.activeElement === setupLanguageSelect;
+    if (fingerprint !== languageFingerprint) {
+      languageFingerprint = fingerprint;
+      languageChoices = choices;
+      const preserve = !languageBusy && setupLanguageSelect.options.length > 1
+        ? String(setupLanguageSelect.value || "")
+        : "";
+      setupLanguageSelect.textContent = "";
+      choices.forEach((item) => {
+        const code = String(item.code || "");
+        if (!code) return;
+        const name = String(item.name || code);
+        const native = String(item.native_name || "");
+        const option = document.createElement("option");
+        option.value = code;
+        option.textContent = native && native !== name
+          ? native + " — " + name
+          : name + " — " + (native || name);
+        setupLanguageSelect.appendChild(option);
+      });
+      if (preserve && choices.some((item) => String(item.code || "") === preserve)) {
+        setupLanguageSelect.value = preserve;
+      } else {
+        setupLanguageSelect.value = current;
+      }
+    } else if (!languageBusy && !active && setupLanguageSelect.value !== current) {
+      setupLanguageSelect.value = current;
+    }
+    setupLanguageSelect.disabled = languageBusy || Boolean(status.ready);
+    if (setupLanguageStep) setupLanguageStep.hidden = false;
+  }
+
+  async function changeSetupLanguage() {
+    if (!setupLanguageSelect || languageBusy) return;
+    const code = String(setupLanguageSelect.value || "en");
+    languageBusy = true;
+    setupLanguageSelect.disabled = true;
+    setLanguageNote("Saving language…");
+    try {
+      await api("/api/language-choice", "POST", { language: code });
+      languageFingerprint = "";
+      const status = await api("/api/status");
+      render(status);
+      if (setupLanguageSelect) setupLanguageSelect.value = code;
+      languageBusy = false;
+      if (setupLanguageSelect) setupLanguageSelect.disabled = Boolean(status.ready);
+      languageFingerprint = "";
+      renderSetupLanguage(status);
+      setLanguageNote("Language saved. You can change it later.");
+    } catch (error) {
+      languageBusy = false;
+      languageFingerprint = "";
+      setLanguageNote("The language could not be saved.");
+      showError(error);
+      await refresh();
+    }
+  }
+
   async function updateLanguagePacks() {
     if (packBusy) return null;
     packBusy = true;
@@ -220,9 +327,16 @@
     const inputs = Array.from(
       languagePackOptions.querySelectorAll("input[name=language-pack]")
     );
+    const offeredCodes = new Set(
+      inputs.map((input) => String(input.value || ""))
+    );
     const selected = inputs
       .filter((input) => input.checked)
       .map((input) => String(input.value || ""));
+    packInstalled.forEach((code) => {
+      const key = String(code || "");
+      if (key && !offeredCodes.has(key) && !selected.includes(key)) selected.push(key);
+    });
     inputs.forEach((input) => {
       input.disabled = true;
     });
@@ -245,16 +359,20 @@
       ? status.language_packs
       : null;
     const packs = payload && Array.isArray(payload.packs) ? payload.packs : [];
-    const core = payload && payload.core && typeof payload.core === "object" ? payload.core : null;
     if (!payload) {
       languagePacks.hidden = true;
       return;
     }
+    const offered = packs.filter((pack) => pack && pack.offered !== false && !pack.is_base);
+    packInstalled = Array.isArray(payload.installed)
+      ? payload.installed.map((code) => String(code || ""))
+      : packs.filter((pack) => pack && pack.installed).map((pack) => String(pack.code || ""));
     const working = ["preparing", "engine", "downloading", "loading"].includes(status.stage);
     languagePacks.hidden = Boolean(status.ready);
     const fingerprint = JSON.stringify({
-      core: core ? [core.name, core.native_name, core.size_text] : null,
-      packs: packs.map((item) => [
+      base: payload.install_language || "en",
+      installed: packInstalled,
+      packs: offered.map((item) => [
         item.code, item.name, item.native_name, item.size_text,
         item.installed, item.tiers_available,
       ]),
@@ -262,18 +380,13 @@
     if (fingerprint !== packFingerprint && !packBusy) {
       packFingerprint = fingerprint;
       languagePackOptions.textContent = "";
-      if (core) {
-        const coreRow = document.createElement("p");
-        coreRow.className = "pack-core";
-        const strong = document.createElement("strong");
-        strong.textContent = core.name + (core.native_name && core.native_name !== core.name ? " (" + core.native_name + ")" : "");
-        const small = document.createElement("small");
-        small.textContent = " · included · Tier 1 · " + Number(core.phrase_count || 33) + " phrases";
-        coreRow.appendChild(strong);
-        coreRow.appendChild(small);
-        languagePackOptions.appendChild(coreRow);
+      if (!offered.length) {
+        const empty = document.createElement("p");
+        empty.className = "model-choices-hint";
+        empty.textContent = "No language packs are offered for this base language right now.";
+        languagePackOptions.appendChild(empty);
       }
-      packs.forEach((pack) => {
+      offered.forEach((pack) => {
         const label = document.createElement("label");
         label.className = "pack-option";
         label.setAttribute("data-pack-code", String(pack.code || ""));
@@ -310,7 +423,7 @@
     }
     languagePackOptions.querySelectorAll("input[name=language-pack]").forEach((input) => {
       const code = String(input.value || "");
-      const match = packs.find((item) => String(item.code || "") === code);
+      const match = offered.find((item) => String(item.code || "") === code);
       if (match && !packBusy) input.checked = Boolean(match.installed);
       input.disabled = busy || packBusy || Boolean(status.ready) || working;
     });
@@ -330,6 +443,7 @@
       statusDot.classList.add("error");
     }
     if (status.workspace) workspace.textContent = status.workspace;
+    renderSetupLanguage(status);
     renderModelChoices(status);
     renderLanguagePacks(status);
     renderDiagnostics(status.preflight);
@@ -381,6 +495,9 @@
         window.location.href = status.studio_url;
       }, 700);
     }
+    applyI18n(status.language_packs && status.language_packs.install_language
+      ? status.language_packs.install_language
+      : lastStatusLanguage);
   }
 
   async function refresh() {
@@ -399,6 +516,7 @@
       if (languagePacks) languagePacks.hidden = true;
       defer.hidden = true;
       retry.hidden = true;
+      applyI18n(lastStatusLanguage);
       return null;
     }
   }
@@ -541,6 +659,9 @@
     }
   }
 
+  if (setupLanguageSelect) {
+    setupLanguageSelect.addEventListener("change", changeSetupLanguage);
+  }
   install.addEventListener("click", installModel);
   retry.addEventListener("click", installModel);
   defer.addEventListener("click", deferModel);

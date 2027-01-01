@@ -379,67 +379,111 @@ answers, a task and a payoff. `survival_study_guide` and
 `scavenging_study_guide` return `None` for topics outside their own domains.
 The guides are local text and print offline.
 
-## Language lab: offline phrase drills for 17 languages
+## Language lab: offline phrase drills for 18 languages
 
 The Learning Center includes a **Language lab** that turns the human-written
-emergency phrasebook into short, offline lessons. It covers Spanish (the full
-33-phrase course) and starter sets for 16 more languages, in this order:
-Mandarin Chinese (`zh`), Hindi (`hi`), French (`fr`), Arabic (`ar`), Bengali
-(`bn`), Portuguese (`pt`), Russian (`ru`), German (`de`), Japanese (`ja`),
-Italian (`it`), Korean (`ko`), Turkish (`tr`), Vietnamese (`vi`), Indonesian
-(`id`), Urdu (`ur`) and Polish (`pl`). It reuses the Learning Center store
-(`.offgrid/command-center/learning.json`), XP, streak, review scheduler and
-daily goal, so language progress appears with the rest of Learning Center
-progress. It does not add a second progress store, model, account, cloud
-service, telemetry or browser storage.
+emergency phrasebook into short, offline lessons. All 18 languages are
+optional packs: Spanish (`es`, full 33-phrase phrasebook course), English
+(`en`, full 33-phrase learnable pack), and starter sets for 16 more languages
+in this order: Mandarin Chinese (`zh`), Hindi (`hi`), French (`fr`), Arabic
+(`ar`), Bengali (`bn`), Portuguese (`pt`), Russian (`ru`), German (`de`),
+Japanese (`ja`), Italian (`it`), Korean (`ko`), Turkish (`tr`), Vietnamese
+(`vi`), Indonesian (`id`), Urdu (`ur`) and Polish (`pl`). It reuses the
+Learning Center store (`.offgrid/command-center/learning.json`), XP, streak,
+review scheduler and daily goal, so language progress appears with the rest
+of Learning Center progress. It does not add a second progress store, model,
+account, cloud service, telemetry or browser storage.
 
-* **Optional language packs:** Spanish is the built-in core course. The 16
-  other languages ship as separate optional JSON data files in
+* **Optional language packs:** no language is bundled into a fresh workspace.
+  Every language ships as a separate optional JSON data file in
   `language-packs/` (format `offgrid.language-pack/1`). A language pack is
-  data + registration, not new code. The first-run setup page has a Language
-  packs picker and the Language lab has a Language packs list, so owners pick
-  only the languages they want and add or remove packs later without
-  reinstalling anything. Each pack shows its size in plain language (for
-  example "about 2 KB") before install. Installing copies only the pack file
-  into `<workspace>/.offgrid/language-packs/<code>.json`; removing deletes
-  only that file and never changes
-  `.offgrid/command-center/learning.json`, where progress stays keyed per
-  language under `courses`. Installing the pack again restores mastery, XP,
-  review dates and the active lesson. Spanish cannot be removed. The base
-  install registers no language pack in the lab: the pack files ship next to
-  the app as separate optional data under `language-packs/` (and
-  `share/offgrid/language-packs/` in a wheel), the workspace
-  `.offgrid/language-packs/` folder starts empty, and only Spanish is
-  registered in the Language lab until the owner chooses packs.
-* **Depth tiers:** each pack has three depth tiers so later material needs no
-  format change: Tier 1 is the survival phrasebook (emergency, medical,
-  travel, safety); Tier 2 is everyday vocabulary and sentence building; Tier 3
-  is grammar and conversation practice. Tier 1 is shipped for all 16
-  languages (12 phrases each). Tier 2 and Tier 3 have an explicit empty schema
+  data + registration, not new code: a new pack file registers a language
+  with no code changes. The first-run setup page starts with STEP ONE
+  language choice (see below) and has a Language packs picker; the Language
+  lab has a Language packs list, so owners pick only the languages they want
+  and add or remove packs later without reinstalling anything. Each pack
+  shows its size in plain language (for example "about 2 KB") before install.
+  Installing copies only the pack file into
+  `<workspace>/.offgrid/language-packs/<code>.json`; removing deletes only
+  that file and never changes `.offgrid/command-center/learning.json`, where
+  progress stays keyed per language under `courses`. Installing the pack
+  again restores mastery, XP, review dates and the active lesson. The pack
+  files ship next to the app as optional data under `language-packs/` (and
+  `share/offgrid/language-packs/` in a wheel); the workspace
+  `.offgrid/language-packs/` folder starts empty and the lab shows an empty
+  state until a pack is installed.
+* **Setup step one and base language:** setup STEP ONE is a language choice
+  with plain language names (no flags). The chosen language is saved in
+  `<workspace>/.offgrid/language-choice.json`, becomes the setup/UI language
+  and the lab's default base language, and its pack is installed
+  automatically when it is not English. The pack picker then offers the
+  other packs. Changing the base language inside the lab loads base-language
+  prompts and phrase pairs. Only English and Spanish have translated
+  interface text today: English is the source, Spanish covers 645 Command
+  Center strings (including the language lab) plus 92 setup wizard strings
+  (737 strings). The other 16 languages use English interface fallback, and
+  the API reports that coverage honestly per language.
+* **Depth tiers:** each pack has four depth tiers so later material needs no
+  format change: Tier 1 survival (emergency, medical, travel, safety); Tier 2
+  everyday vocabulary (1,500-2,500 words) and sentence building; Tier 3
+  grammar and conversation practice; Tier 4 fluency practice (dialogues,
+  listening where audio honestly exists, free-form production). Tier 1 is
+  shipped for all 18 packs (33 phrases for Spanish and English, 12 starter
+  phrases for the other 16). Tiers 2, 3 and 4 have an explicit empty schema
   and an honest note; no unverified content is added. The Language lab runs
-  Tier 1 drills and reports the available tiers per language (Tier 1 only for
-  all 17 languages today). The format and validation accept Tier 2 and Tier 3
-  material now, but the lab still runs Tier 1 drills only, so Tier 2 and
-  Tier 3 are reported as not available (with `content_present` in the pack
-  metadata) until their drills ship.
+  Tier 1 drills and reports tiers reached, counts per tier and what is missing
+  for the next tier per language. A real Tier 1 beats a fake Tier 4: the
+  format and validation accept Tier 2, Tier 3 and Tier 4 material now, but
+  the lab reports those tiers as not available until their verified content
+  and drills ship.
 * **Source:** Spanish keeps all 33 phrases and every pronunciation guide from
   `offgrid/phrasebook.py` (reviewed 2026-12-30); the phrasebook stays the
-  single owner of the English/Spanish pairs. Each other language has a
-  12-phrase starter set in `language-packs/<code>.json`: 3 phrases in each of
-  the four mastery groups (Emergency help, Medical, Travel essentials,
-  Safety), checked against dictionaries and reference guides. The 21 missing
-  phrasebook phrases per language are reported as a coverage gap (12 of 33),
-  and native-speaker review is still pending. No copyrighted course content
-  is fetched; all text is local data.
-* **Progress state:** `state["language"]` stores `selected` and one entry per
-  language under `courses`, each with its own records, skills, history, active
-  lesson and daily goal. Older single-course Spanish state migrates to
-  `courses.es`; unknown junk language codes are dropped, while courses for
-  known packs stay saved when a pack is not installed so reinstalling the pack
-  restores progress. XP, streak, review and reset logic stay shared. The most
-  recently started course is saved as `selected`; a page reload resumes that
-  course and its active lesson. If the selected or active course's pack is
-  removed, the lab falls back to Spanish without deleting saved progress.
+  single owner of the English/Spanish pairs. English reuses the same 33
+  English phrases as a learnable pack. Each other language has a 12-phrase
+  starter set in `language-packs/<code>.json`: 3 phrases in each of the four
+  mastery groups (Emergency help, Medical, Travel essentials, Safety), checked
+  against dictionaries and reference guides. The 21 missing phrasebook
+  phrases per language are reported as a coverage gap (12 of 33), and
+  native-speaker review is still pending. No copyrighted course content is
+  fetched; all text is local data.
+* **Life First sequencing:** every pack opens with **Life First**: the words
+  for the learner's actual life (medical and emergency help, power and water,
+  travel and safety, food, people and region) before generic curriculum. It
+  uses the saved local system/learning profile keywords when available and a
+  sensible off-grid and travel default otherwise. Only generic matched
+  keywords are returned; private profile text is not copied. Emergency
+  scenarios sit right after Life First.
+* **Scenario library:** each pack has role-play scenarios where the learner
+  plays their own side and chooses the phrase they would say. Registers are
+  ordered Emergency (medical, breakdown, fire, weather, authorities), Travel
+  practical (directions, fuel and repairs, lodging, markets, money, local
+  safety), Daily life (introductions, small talk, invitations, thanks and
+  apologies) and Casual/social (friends, humor, customs, etiquette including
+  what NOT to say, storytelling). Spanish and English have 5 emergency and 6
+  travel scenarios; the 16 starter packs have 3 emergency and 3 travel
+  scenarios. Daily life and casual registers stay locked with their unlock
+  tiers and reasons because verified Tier 2/3 phrases are not shipped yet.
+  Every scenario uses existing phrasebook ids and Scout scenario costumes.
+* **English, language pairs and install language:** the lab is built on
+  language pairs (base → target) reusing phrase data in both directions.
+  Spanish → English and English → Spanish are real for all 33 phrases. Base
+  English → any installed target is real for the phrases in that target pack.
+  A starter-pack base → another starter-pack target is real for all 12 shared
+  starter phrases. A starter-pack base → Spanish or English is partial
+  (12 of 33 phrases; the rest need verified base-language phrases). Pairs
+  with no base-language phrase data are reported as architecture-only. All
+  306 pairs for the 18 installed packs are reported by status (274 real, 32
+  partial, 0 architecture-only today; see [docs/LANGUAGE_REPORT.md](LANGUAGE_REPORT.md)).
+* **Progress state:** `state["language"]` stores `selected`, `base` and one
+  entry per language under `courses`, each with its own records, skills,
+  history, active lesson and daily goal. Older single-course Spanish state
+  migrates to `courses.es`; unknown junk language codes are dropped, while
+  courses for known packs stay saved when a pack is not installed so
+  reinstalling the pack restores progress. XP, streak, review and reset logic
+  stay shared. The most recently started course is saved as `selected`; a
+  page reload resumes that course and its active lesson. If the selected
+  course's pack is removed, the lab shows the empty state (or another
+  installed pack) without deleting saved progress.
 * **Short daily lessons:** the daily lesson has up to 6 phrases (about 5
   minutes) and mixes all four drill styles: reading, listening, writing and
   speaking. A short path splits the four groups into 9 lessons of up to 4
@@ -463,11 +507,13 @@ service, telemetry or browser storage.
   available. Spanish reading and writing drills were checked in Chrome on a
   real Android phone (DOOGEE S41 Max) against the phone-hosted Command
   Center, so their payload marks `verified_on_phone: true`. That phone test
-  does not transfer to any other language: all drills in the 16 new languages
-  stay `verified_on_phone: false`. Voice playback, speech recognition and
-  model translation are `unverified-roadmap` with `verified_on_phone: false`
-  in every language payload; a Spanish voice and speech recognition are
-  **not verified on phone hardware**, and the payload and UI say so.
+  does not transfer to any other language: all drills in the 16 starter
+  languages stay `verified_on_phone: false`. Voice playback, speech
+  recognition and model translation are `unverified` with
+  `verified_on_phone: false` and `verified_for_language: false` for every
+  language in every payload; they stay unverified until tested on a real
+  phone for that language. A Spanish voice and speech recognition are
+  **not verified** on phone hardware, and the payload and UI say so.
 * **Spaced repetition:** each phrase keeps mastery, attempts, skill counts,
   a review interval and a next-review time. Correct answers raise mastery and
   reuse the Learning Center review intervals (2 to 30 days); wrong answers
@@ -477,47 +523,68 @@ service, telemetry or browser storage.
   bytes), shown next to writing drills and each phrase row. Writing answers
   over 200 UTF-8 bytes are refused. Mesh text is message formatting only;
   OffGrid has no radio transport.
-* **Interface language:** the panel labels, Course selector and source and
-  honesty notes have human-written Spanish entries in
-  `offgrid/web/control/control-i18n.js`. Lesson prompts and phrase text stay
-  in English and the target language as learning content.
-* **Scout guide art:** the Language lab shows Scout from the canonical
-  asset folder `offgrid/web/assets/characters/scout/`. The fixed-eyes master
-  is the default and the lab switches to the real `scout-teacher`,
-  `scout-thumbs-up`, `scout-expr-confused` and `scout-expr-celebrating` WebP
-  files during lessons. There is no placeholder fallback. The same
+* **Interface language:** the panel labels, Course selector, Life First,
+  scenario library, tier report, base selector and source and honesty notes
+  have human-written Spanish entries in
+  `offgrid/web/control/control-i18n.js`; setup step one and the pack picker
+  have Spanish entries in `offgrid/web/setup-i18n.js`. Lesson prompts and
+  phrase text stay in the base language and the target language as learning
+  content. Other chosen languages fall back to English interface text until
+  their interface text is translated.
+* **Scout at every step:** Scout is a guide on every Language lab screen
+  (overview, Life First, emergency scenarios, pack picker, lesson steps and
+  completion) and on the Learn mission path panel. He greets, teaches,
+  demonstrates, reacts and closes a session with the full expression/pose set
+  (idle, greet, teaching, correct/wrong, proud, curious, sleepy, complete,
+  celebrating) using the real files in
+  `offgrid/web/assets/characters/scout/`. Scout instructs in the learner's
+  base language, mirrors the target-language phrase in the text bubble, wears
+  scenario costumes (mechanic, raincoat, teacher, cowboy) and is warm and
+  supportive with no guilt or streak pressure. The fixed-eyes master is the
+  default; there is no placeholder fallback. The same
   `offgrid/web/assets/characters/` tree also holds every Scout pose, costume,
-  caricature and expression plus `pete/` for Pistol Pete (portrait, Pete and
-  Scout, and the laughing face reference). The Command Center serves these
-  files read-only at `/assets/characters/...` from `offgrid/web/assets/`, and
-  the wheel package data includes both asset folders. Other screens (phone
-  companion and panic UI) load the same files from this repository folder.
+  caricature and expression plus `pete/` for Pistol Pete. The Command Center
+  serves these files read-only at `/assets/characters/...` from
+  `offgrid/web/assets/`, and the wheel package data includes both asset
+  folders. The full Scout wiring map and the list of screens without Scout
+  (Chat, Library, Coding, Hub, Security, System, Home, Field) are in
+  [docs/LANGUAGE_REPORT.md](LANGUAGE_REPORT.md).
 * **Files and routes:** `offgrid/language_packs.py` (pack format, validation,
-  install/remove, plain sizes, tier metadata), `offgrid/language_catalog.py`
-  (built-in Spanish + installed pack registration), `language-packs/*.json`
+  install/remove, language choice, plain sizes, tier metadata and coverage
+  report), `offgrid/language_catalog.py` (installed-pack registration and
+  base → target pairs), `offgrid/language_life.py` (Life First),
+  `offgrid/language_scenarios.py` (role-play library), `language-packs/*.json`
   (one optional data file per language), `offgrid/language_course.py`,
-  `offgrid/web/setup.{html,js,css}` (first-run pack picker),
-  `offgrid/web/control/control-language.js` (Language packs list and Scout
-  guide states), `offgrid/web/control/control.css`, `offgrid/control_http.py`
-  (`/assets/...` read-only static route), `offgrid/web/assets/characters/`
-  (canonical Scout and Pistol Pete WebP art),
-  `GET /api/language?lang=<code>`, `POST /api/language/start` (accepts
-  `language`), `POST /api/language/answer` and `GET/POST /api/language-packs`
-  (POST body `{"selected": [codes]}` sets the installed optional packs).
-  Setup uses `POST /api/language-packs` too. Reset and delete use the existing
-  Learning Center data controls, and export includes `language` (including
-  saved courses for known packs that are not installed). Portable and full
-  bundles carry the pack files as separate optional data, not installed.
+  `offgrid/web/setup.{html,js,css}` and `offgrid/web/setup-i18n.js` (step one
+  language choice and pack picker), `offgrid/web/control/control-language.js`
+  (Language lab, packs, Life First, scenarios, tiers, base pairs and Scout
+  guide states), `offgrid/web/control/control-learn.js` (Learn mission path
+  Scout guide), `offgrid/web/control/control.css`,
+  `offgrid/control_http.py` (`/assets/...` read-only static route),
+  `offgrid/web/assets/characters/` (canonical Scout and Pistol Pete WebP
+  art), `GET /api/language?lang=<code>&base=<code>`,
+  `POST /api/language/start` (accepts `language`, `base`, `scenario` and modes
+  `daily`, `review`, `group`, `life_first`, `scenario`),
+  `POST /api/language/answer`, `GET/POST /api/language-packs` (POST body
+  `{"selected": [codes]}` sets installed optional packs) and
+  `GET/POST /api/language-choice` (POST body `{"language": code}` saves setup
+  step one). Reset and delete use the existing Learning Center data controls,
+  and export includes `language` (including saved courses for known packs that
+  are not installed). Portable and full bundles carry the pack files as
+  separate optional data, not installed.
 * **Tests:** `tests/test_language_course.py` covers phrasebook coverage, the
   200-byte limit, daily lesson style mix, socket-blocked offline paths,
   accent-tolerant writing, script and RTL normalization, per-language
   progress isolation, state migration, honest per-language flags, streaks,
-  local storage, pack validation and tier schema, plain sizes, install and
-  removal with progress kept in `learning.json` and reinstalled state
-  restored, data-only pack registration, routes, UI wiring and docs;
-  `tests/test_easy.py` covers the setup picker status and route;
-  `tests/test_control_web_assets.py` covers the canonical character asset set,
-  wheel package data and the Scout image wiring.
+  local storage, pack validation and tier 2/3/4 schema, plain sizes, install
+  and removal with progress kept in `learning.json` and reinstalled state
+  restored, all-optional packs and setup language choice, Life First, the
+  scenario library and role-play lessons, English pack and base → target
+  pairs, UI translation coverage, Scout wiring, routes, UI wiring and docs;
+  `tests/test_easy.py` covers setup status, the pack picker route and the
+  language choice route; `tests/test_control_web_assets.py` covers the
+  canonical character asset set, wheel package data and the Scout image
+  wiring. The per-language report is in [docs/LANGUAGE_REPORT.md](LANGUAGE_REPORT.md).
 
 ## Where the content lives
 

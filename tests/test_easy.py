@@ -70,14 +70,7 @@ class FakeController:
                 },
             ],
             "language_packs": {
-                "core": {
-                    "code": "es",
-                    "name": "Spanish",
-                    "native_name": "Español",
-                    "size_text": "included",
-                    "phrase_count": 33,
-                    "tiers_available": [1],
-                },
+                "core": None,
                 "packs": [
                     {
                         "code": "fr",
@@ -85,15 +78,27 @@ class FakeController:
                         "native_name": "Français",
                         "size_text": "about 2 KB",
                         "installed": False,
+                        "offered": True,
+                        "is_base": False,
                         "tiers_available": [1],
                         "tiers": [
                             {"id": 1, "available": True},
                             {"id": 2, "available": False},
                             {"id": 3, "available": False},
+                            {"id": 4, "available": False},
                         ],
                     }
                 ],
-                "installed": ["es"],
+                "installed": [],
+                "install_language": "en",
+                "language_choices": [
+                    {"code": "en", "name": "English", "native_name": "English", "is_base": True, "installed": False, "offered": False},
+                    {"code": "fr", "name": "French", "native_name": "Français", "is_base": False, "installed": False, "offered": True},
+                ],
+                "ui_languages": [
+                    {"code": "en", "name": "English", "coverage_percent": 100.0},
+                    {"code": "fr", "name": "French", "coverage_percent": 0.0},
+                ],
             },
             "progress": {"done": 0, "total": 0, "percent": 0, "label": ""},
         }
@@ -143,12 +148,37 @@ class FakeController:
             raise EasyError("selected must be a list of pack codes.")
         if "zz" in selected:
             raise EasyError("unknown language pack: zz")
-        self._status["language_packs"]["installed"] = ["es"] + [
-            code for code in selected if code != "es"
+        self._status["language_packs"]["installed"] = [
+            code for code in selected if isinstance(code, str)
         ]
         for pack in self._status["language_packs"]["packs"]:
             pack["installed"] = pack["code"] in selected
         return self.status()
+
+    def language_choice_status(self):
+        payload = dict(self._status["language_packs"])
+        return {"ok": True, "language": payload.get("install_language"), **payload}
+
+    def apply_language_choice(self, payload):
+        body = payload if isinstance(payload, dict) else {}
+        code = body.get("language", body.get("code", ""))
+        if not isinstance(code, str) or not code.strip():
+            raise EasyError("language is required")
+        code = code.strip().lower()
+        known = {item["code"] for item in self._status["language_packs"]["language_choices"]}
+        if code not in known:
+            raise EasyError("unknown language choice: " + code)
+        payload = self._status["language_packs"]
+        payload["install_language"] = code
+        for item in payload["language_choices"]:
+            item["is_base"] = item["code"] == code
+            item["offered"] = item["code"] != code
+        if code != "en" and code not in payload["installed"]:
+            payload["installed"].append(code)
+            for pack in payload["packs"]:
+                if pack["code"] == code:
+                    pack["installed"] = True
+        return self.language_choice_status()
 
 
 class OffGridHTTPServerTests(unittest.TestCase):
@@ -205,6 +235,9 @@ class EasyServerTests(unittest.TestCase):
             self.assertIn('id="model-options"', body)
             self.assertIn('id="language-packs"', body)
             self.assertIn('id="language-pack-options"', body)
+            self.assertIn('id="setup-language-step"', body)
+            self.assertIn('id="setup-language-select"', body)
+            self.assertIn("setup-i18n.js", body)
             self.assertIn("Language packs (optional)", body)
             self.assertIn('id="endpoint"', body)
             self.assertIn("Use this server", body)
@@ -224,9 +257,14 @@ class EasyServerTests(unittest.TestCase):
             self.assertIn("navigator.clipboard", script)
             self.assertIn("execCommand", script)
             self.assertIn("/api/language-packs", script)
+            self.assertIn("/api/language-choice", script)
+            self.assertIn("setup-language-select", script)
             self.assertIn("language-pack-options", script)
             self.assertIn("size_text", script)
             self.assertIn("Tier 1", script)
+        with self.request("/setup-i18n.js") as response:
+            self.assertEqual(response.headers.get_content_type(), "text/javascript")
+            self.assertIn("Paso uno: elija su idioma", response.read().decode("utf-8"))
 
     def test_status_is_local_and_not_cached(self):
         with self.request("/api/status") as response:
@@ -242,11 +280,13 @@ class EasyServerTests(unittest.TestCase):
         with self.request("/api/status") as response:
             payload = json.loads(response.read())
         packs = payload["language_packs"]
-        self.assertEqual(packs["core"]["code"], "es")
-        self.assertEqual(packs["installed"], ["es"])
+        self.assertIsNone(packs["core"])
+        self.assertEqual(packs["installed"], [])
+        self.assertEqual(packs["install_language"], "en")
         self.assertEqual(packs["packs"][0]["code"], "fr")
         self.assertEqual(packs["packs"][0]["size_text"], "about 2 KB")
         self.assertEqual(packs["packs"][0]["tiers_available"], [1])
+        self.assertEqual(len(packs["packs"][0]["tiers"]), 4)
 
     def test_language_pack_route_updates_controller_and_reports_errors(self):
         body = json.dumps({"selected": ["fr"]}).encode("utf-8")
@@ -259,7 +299,7 @@ class EasyServerTests(unittest.TestCase):
             payload = json.loads(response.read())
             self.assertEqual(response.status, 200)
         self.assertEqual(self.controller.pack_calls, [{"selected": ["fr"]}])
-        self.assertEqual(payload["language_packs"]["installed"], ["es", "fr"])
+        self.assertEqual(payload["language_packs"]["installed"], ["fr"])
         bad = json.dumps({"selected": ["zz"]}).encode("utf-8")
         with self.assertRaises(urllib.error.HTTPError) as caught:
             self.request(
@@ -271,6 +311,32 @@ class EasyServerTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 400)
         error = json.loads(caught.exception.read().decode("utf-8"))
         self.assertIn("unknown language pack", error["error"]["message"])
+
+    def test_language_choice_route_saves_step_one_language(self):
+        with self.request("/api/language-choice") as response:
+            payload = json.loads(response.read())
+            self.assertEqual(response.status, 200)
+            self.assertEqual(payload["language"], "en")
+        body = json.dumps({"language": "fr"}).encode("utf-8")
+        with self.request(
+            "/api/language-choice",
+            method="POST",
+            data=body,
+            headers={"Content-Type": "application/json"},
+        ) as response:
+            payload = json.loads(response.read())
+            self.assertEqual(response.status, 200)
+            self.assertEqual(payload["install_language"], "fr")
+            self.assertIn("fr", payload["installed"])
+        bad = json.dumps({"language": "zz"}).encode("utf-8")
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.request(
+                "/api/language-choice",
+                method="POST",
+                data=bad,
+                headers={"Content-Type": "application/json"},
+            )
+        self.assertEqual(caught.exception.code, 400)
 
     def test_status_carries_the_copyable_preflight_report(self):
         self.controller._status["preflight"] = {
@@ -560,16 +626,27 @@ class SetupLanguagePackTests(unittest.TestCase):
             )
             self.assertFalse(listed["fr"]["installed"])
             updated = controller.apply_language_packs({"selected": ["fr"]})
-            self.assertEqual(updated["language_packs"]["installed"], ["es", "fr"])
+            self.assertEqual(updated["language_packs"]["installed"], ["fr"])
+            self.assertIsNone(updated["language_packs"]["core"])
             self.assertTrue(
                 (language_packs.installed_dir(workspace) / "fr.json").is_file()
             )
             removed = controller.apply_language_packs({"selected": []})
-            self.assertEqual(removed["language_packs"]["installed"], ["es"])
+            self.assertEqual(removed["language_packs"]["installed"], [])
             self.assertFalse(
                 (language_packs.installed_dir(workspace) / "fr.json").exists()
             )
             self.assertEqual(progress.read_text(encoding="utf-8"), '{"keep": true}')
+            chosen = controller.apply_language_choice({"language": "fr"})
+            self.assertEqual(chosen["install_language"], "fr")
+            self.assertEqual(chosen["installed"], ["fr"])
+            choice_file = workspace / ".offgrid" / "language-choice.json"
+            self.assertTrue(choice_file.is_file())
+            self.assertIn('"fr"', choice_file.read_text(encoding="utf-8"))
+            with self.assertRaises(EasyError):
+                controller.apply_language_choice({"language": "zz"})
+            with self.assertRaises(EasyError):
+                controller.apply_language_choice({})
             for bad in (
                 {"selected": ["zz"]},
                 {"selected": "fr"},

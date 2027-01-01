@@ -2374,9 +2374,19 @@ class ControlCenterApp:
                 return 200, self._learning_payload()
             if route == "/api/language":
                 params = _single_query_params(query)
-                return 200, self.language.overview(params.get("lang", "") or None)
+                return 200, self.language.overview(
+                    params.get("lang", "") or None,
+                    params.get("base", "") or None,
+                )
             if route == "/api/language-packs":
                 return 200, {"ok": True, **language_packs.describe(self.root)}
+            if route == "/api/language-choice":
+                payload = language_packs.describe(self.root)
+                return 200, {
+                    "ok": True,
+                    "language": payload.get("install_language"),
+                    **payload,
+                }
             if route == "/api/learning/progress":
                 progress = self._learning_progress()
                 return 200, {"ok": True, "progress": progress, **progress}
@@ -2709,6 +2719,7 @@ class ControlCenterApp:
             "/api/language/start": self._post_language_start,
             "/api/language/answer": self._post_language_answer,
             "/api/language-packs": self._post_language_packs,
+            "/api/language-choice": self._post_language_choice,
             "/api/learning/profile": self._post_learning_profile,
             "/api/learning/topics": self._post_learning_topic,
             "/api/learning/order": self._post_learning_order,
@@ -4496,7 +4507,7 @@ class ControlCenterApp:
 
     # -- language lab ---------------------------------------------------
     def _post_language_start(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        allowed = {"mode", "group", "limit", "language"}
+        allowed = {"mode", "group", "limit", "language", "base", "scenario"}
         unknown = sorted(set(body) - allowed)
         if unknown:
             raise RequestError("unknown language lesson field: " + ", ".join(unknown))
@@ -4518,11 +4529,23 @@ class ControlCenterApp:
             language = ""
         if not isinstance(language, str):
             raise RequestError("language must be text")
+        base = body.get("base", "")
+        if base is None:
+            base = ""
+        if not isinstance(base, str):
+            raise RequestError("base must be text")
+        scenario = body.get("scenario", "")
+        if scenario is None:
+            scenario = ""
+        if not isinstance(scenario, str):
+            raise RequestError("scenario must be text")
         session = self.language.start_lesson(
             mode=mode.strip().lower() or "daily",
             group=group.strip(),
             limit=limit,
             language=language.strip().lower() or None,
+            base=base.strip().lower() or None,
+            scenario=scenario.strip() or None,
         )
         if isinstance(session, dict):
             return 200, {"ok": True, **copy.deepcopy(session)}
@@ -4568,6 +4591,25 @@ class ControlCenterApp:
         except language_packs.PackError as exc:
             raise RequestError(str(exc)) from None
         return 200, {"ok": True, **payload}
+
+    def _post_language_choice(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        unknown = sorted(set(body) - {"language", "code"})
+        if unknown:
+            raise RequestError(
+                "unknown language choice field: " + ", ".join(unknown)
+            )
+        code = body.get("language", body.get("code", ""))
+        if not isinstance(code, str) or not code.strip():
+            raise RequestError("language is required")
+        try:
+            payload = language_packs.set_install_language(self.root, code.strip().lower())
+        except language_packs.PackError as exc:
+            raise RequestError(str(exc)) from None
+        return 200, {
+            "ok": True,
+            "language": payload.get("install_language"),
+            **payload,
+        }
 
     # -- learning -------------------------------------------------------
     def _post_learning_profile(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:

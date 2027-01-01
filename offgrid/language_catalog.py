@@ -1,10 +1,10 @@
-"""Language registry for the Language lab: built-in Spanish plus language packs.
+"""Language registry for the Language lab: every language is an optional pack.
 
-Spanish stays the full 33-phrase course in :mod:`offgrid.phrasebook`.  Every
-other language comes from an installed optional pack (see
-:mod:`offgrid.language_packs`): adding a language is data + registration, not
-new code.  :func:`build_catalog` returns a :class:`Catalog` for one workspace.
-No model, network or account is used at runtime.
+No language is bundled into a fresh workspace.  Every installed language pack
+(see :mod:`offgrid.language_packs`) registers a language; adding a language is
+data + registration, not new code.  :func:`build_catalog` returns a
+:class:`Catalog` for one workspace.  No model, network or account is used at
+runtime.
 
 Each catalog entry has this shape::
 
@@ -16,7 +16,7 @@ Each catalog entry has this shape::
         "content_status": "starter-set-dictionary-checked",
         "review_note": "...",            # honesty note for the source panel
         "is_core": False,
-        "order": 4,
+        "order": 5,
         "tiers_available": [1],
         "tiers": [{"id": 1, "title": "...", "available": True}, ...],
         "phrase_count": 12,
@@ -24,6 +24,11 @@ Each catalog entry has this shape::
         "pack_format": "offgrid.language-pack/1",
         "pack_version": 1,
     }
+
+English and Spanish phrase pairs from :mod:`offgrid.phrasebook` are reused in
+both directions.  Base languages are English plus every installed pack; a
+pair is real when every target phrase has a base phrase, partial when only
+some do, and architecture-only when none do.
 """
 
 from __future__ import annotations
@@ -75,12 +80,28 @@ GROUPS: Tuple[Dict[str, Any], ...] = (
     },
 )
 
+_EN_INFO = {
+    "code": "en",
+    "name": "English",
+    "native_name": "English",
+    "direction": "ltr",
+    "content_status": "phrasebook-source-language",
+    "review_note": "English is the source side of the human-written OffGrid phrasebook.",
+    "is_core": False,
+    "order": 2,
+    "tiers_available": [1],
+    "tiers": language_packs.tier_status_for([1]),
+    "phrase_count": len(phrasebook.PHRASES),
+    "missing": 0,
+    "pack_format": "",
+    "pack_version": 0,
+}
+
 
 def _rows_for(
     code: str,
     targets: Mapping[str, Any],
     *,
-    spanish: bool = False,
     mesh_max_bytes: int = 200,
 ) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
@@ -88,21 +109,14 @@ def _rows_for(
         for item in phrasebook.PHRASES:
             if item["category"] not in group["categories"]:
                 continue
-            if spanish:
-                target = {
-                    "text": item["es"],
-                    "say": item["say"],
-                    "note": item["note"],
-                }
-            else:
-                raw = targets.get(item["id"]) if isinstance(targets, Mapping) else None
-                if not isinstance(raw, Mapping):
-                    continue
-                target = {
-                    "text": str(raw.get("text") or ""),
-                    "say": str(raw.get("say") or ""),
-                    "note": str(raw.get("note") or ""),
-                }
+            raw = targets.get(item["id"]) if isinstance(targets, Mapping) else None
+            if not isinstance(raw, Mapping):
+                continue
+            target = {
+                "text": str(raw.get("text") or ""),
+                "say": str(raw.get("say") or ""),
+                "note": str(raw.get("note") or ""),
+            }
             if not target["text"] or not target["say"]:
                 continue
             encoded = target["text"].encode("utf-8")
@@ -121,38 +135,17 @@ def _rows_for(
                 "mesh_bytes": len(encoded),
                 "mesh_limit_bytes": mesh_max_bytes,
                 "mesh_fits": len(encoded) <= mesh_max_bytes,
+                "base_text": item["en"],
+                "base_language": "en",
             }
-            if spanish:
+            if code == "es":
                 row["es"] = target["text"]
             rows.append(row)
     return rows
 
 
-def _core_entry() -> Dict[str, Any]:
-    return {
-        "code": CORE_LANGUAGE,
-        "name": "Spanish",
-        "native_name": "Español",
-        "direction": "ltr",
-        "content_status": "phrasebook-reviewed",
-        "review_note": "Human-written OffGrid phrasebook, reviewed 2026-12-30.",
-        "is_core": True,
-        "order": 1,
-        "tiers_available": [1],
-        "tiers": language_packs.tier_status_for([1]),
-        "phrase_count": len(phrasebook.PHRASES),
-        "missing": 0,
-        "pack_format": "",
-        "pack_version": 0,
-    }
-
-
-def _pack_tiers(pack: Mapping[str, Any]) -> List[Dict[str, Any]]:
-    return language_packs.tier_status(pack)
-
-
 class Catalog:
-    """Registered languages for one workspace (built-in Spanish + packs)."""
+    """Registered languages for one workspace (installed optional packs)."""
 
     def __init__(
         self,
@@ -204,6 +197,114 @@ class Catalog:
         )
         return [phrase_id for phrase_id in ids if phrase_id not in self._by_id[key]]
 
+    # -- base -> target pairs --------------------------------------------
+    def base_codes(self) -> Tuple[str, ...]:
+        """Base languages available: English plus every installed pack."""
+        ordered: List[str] = ["en"]
+        for code in self.entries:
+            if code != "en":
+                ordered.append(code)
+        return tuple(ordered)
+
+    def base_info(self, base: Any) -> Optional[Dict[str, Any]]:
+        key = self._key(base)
+        if key == "en":
+            return copy.deepcopy(_EN_INFO)
+        return self.info(key)
+
+    def _phrasebook_text(self, base: str, phrase_id: str) -> str:
+        try:
+            item = phrasebook.get_phrase(phrase_id)
+        except KeyError:
+            return ""
+        if base == "en":
+            return str(item.get("en") or "")
+        if base == "es":
+            return str(item.get("es") or "")
+        return ""
+
+    def base_text(self, base: Any, phrase_id: Any) -> str:
+        """Return the base-language phrase text for one phrase id, or ''."""
+        key = self._key(base)
+        ident = str(phrase_id or "")
+        if key in ("en", "es"):
+            return self._phrasebook_text(key, ident)
+        rows = self._by_id.get(key)
+        if not rows:
+            return ""
+        row = rows.get(ident)
+        if not row:
+            return ""
+        return str(row.get("target") or "")
+
+    def pair_rows(self, code: Any, base: Any = "en") -> List[Dict[str, Any]]:
+        """Return usable target rows for *base* → *code* with base text filled."""
+        target = self._key(code)
+        base_key = self._key(base) or "en"
+        rows: List[Dict[str, Any]] = []
+        for row in self.phrases(target):
+            text = self.base_text(base_key, row["id"])
+            if not text:
+                continue
+            item = copy.deepcopy(row)
+            item["base_text"] = text
+            item["base_language"] = base_key
+            item["pair_usable"] = True
+            rows.append(item)
+        return rows
+
+    def pair_status(self, base: Any, target: Any) -> Dict[str, Any]:
+        """Report whether *base* → *target* is real, partial or architecture-only."""
+        base_key = self._key(base) or "en"
+        target_key = self._key(target)
+        base_meta = self.base_info(base_key) or {}
+        target_meta = self.info(target_key) or {}
+        total = 0
+        usable = 0
+        missing: List[str] = []
+        if self.has(target_key):
+            total_rows = self.phrases(target_key)
+            total = len(total_rows)
+            for row in total_rows:
+                if self.base_text(base_key, row["id"]):
+                    usable += 1
+                else:
+                    missing.append(row["id"])
+        if total and usable == total:
+            status = "real"
+            note = "Real phrase pairs for every phrase in this pack."
+        elif usable > 0:
+            status = "partial"
+            note = (
+                "Real for %d of %d phrases; the rest need verified %s phrases."
+                % (usable, total, str(base_meta.get("name") or base_key))
+            )
+        else:
+            status = "architecture-only"
+            note = "No verified phrase pairs for this base and target yet."
+        return {
+            "base": base_key,
+            "target": target_key,
+            "base_name": str(base_meta.get("name") or base_key),
+            "target_name": str(target_meta.get("name") or target_key),
+            "status": status,
+            "usable": usable,
+            "total": total,
+            "missing_ids": missing,
+            "complete_percent": round(100.0 * usable / total, 1) if total else 0.0,
+            "note": note,
+        }
+
+    def pair_summary(self) -> List[Dict[str, Any]]:
+        """Return base→target status for every installed target and base."""
+        pairs: List[Dict[str, Any]] = []
+        for base in self.base_codes():
+            for target in self.codes():
+                if base == target:
+                    continue
+                pairs.append(self.pair_status(base, target))
+        return pairs
+
 
 def build_catalog(
     workspace_root: Any = None,
@@ -211,30 +312,28 @@ def build_catalog(
     installed: Optional[Mapping[str, Any]] = None,
     extra_dirs: Optional[Sequence[Any]] = None,
 ) -> Catalog:
-    """Build the catalog for a workspace from built-in Spanish + installed packs."""
+    """Build the catalog for a workspace from installed optional packs."""
     if installed is None:
         installed = (
             language_packs.installed_packs(workspace_root)
             if workspace_root is not None
             else {}
         )
-    entries: Dict[str, Dict[str, Any]] = {CORE_LANGUAGE: _core_entry()}
-    phrases: Dict[str, List[Dict[str, Any]]] = {
-        CORE_LANGUAGE: _rows_for(CORE_LANGUAGE, {}, spanish=True)
-    }
+    entries: Dict[str, Dict[str, Any]] = {}
+    phrases: Dict[str, List[Dict[str, Any]]] = {}
     ordered = sorted(
         installed.items(),
         key=lambda item: (int(item[1].get("order") or 999), str(item[0])),
     )
     for raw_code, pack in ordered:
         code = str(pack.get("code") or raw_code).strip().lower()
-        if not code or code == CORE_LANGUAGE or code in entries:
+        if not code or code in entries:
             continue
         tiers = pack.get("tiers") if isinstance(pack.get("tiers"), Mapping) else {}
         tier1 = tiers.get("1") if isinstance(tiers.get("1"), Mapping) else {}
         targets = tier1.get("phrases") if isinstance(tier1.get("phrases"), Mapping) else {}
         rows = _rows_for(code, targets)
-        statuses = _pack_tiers(pack)
+        statuses = language_packs.tier_status(pack)
         entries[code] = {
             "code": code,
             "name": str(pack.get("name") or code),

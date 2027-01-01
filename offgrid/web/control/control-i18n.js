@@ -608,26 +608,125 @@
     "This computer": "Esta computadora",
     "Language": "Idioma",
     "English": "English",
-    "Español": "Español"
+    "Español": "Español",
+    "Learn practical phrases for your real life first, then survival, travel, everyday and social language. Every language is an optional pack; choose the language you speak and the language you want to learn below. No account, model or network is needed.":
+      "Aprenda frases prácticas para su vida real primero, y luego supervivencia, viaje, vida diaria y lenguaje social. Cada idioma es un paquete opcional; elija el idioma que habla y el idioma que quiere aprender abajo. No se necesita cuenta, modelo ni red.",
+    "Hi, I'm Scout. Pick a phrase set and we'll practice together.":
+      "Hola, soy Scout. Elija un grupo de frases y practicamos juntos.",
+    "I speak": "Yo hablo",
+    "I learn": "Aprendo",
+    "No language packs are installed yet. Add a language you want to learn below, or choose one in setup.":
+      "Todavía no hay paquetes de idiomas instalados. Agregue abajo un idioma que quiera aprender o elíjalo en la configuración.",
+    "Life First": "Vida primero",
+    "Every pack opens with words for your life: medical and emergency help, water, travel, food and local safety. Scout uses your local profile where one is saved.":
+      "Cada paquete abre con palabras para su vida: ayuda médica y de emergencia, agua, viaje, comida y seguridad local. Scout usa su perfil local cuando hay uno guardado.",
+    "Start Life First lesson": "Iniciar lección de Vida primero",
+    "Scenario library": "Biblioteca de escenarios",
+    "Role-play the learner's side of emergency, travel, daily and social situations. Emergency scenarios come right after Life First; daily and casual scenarios unlock with deeper tiers.":
+      "Represente el papel del estudiante en situaciones de emergencia, viaje, vida diaria y sociales. Los escenarios de emergencia vienen justo después de Vida primero; los de vida diaria y casual se desbloquean con niveles más profundos.",
+    "Every language is an optional small data file. Removing a pack keeps your progress in learning.json; add it again to continue where you left off.":
+      "Cada idioma es un archivo de datos opcional y pequeño. Quitar un paquete conserva su progreso en learning.json; agréguelo de nuevo para continuar donde lo dejó.",
+    "Depth tiers": "Niveles de profundidad",
+    "Tier 1 is survival phrases. Deeper tiers arrive language by language. This panel reports what is shipped and what is still missing.":
+      "El Nivel 1 son frases de supervivencia. Los niveles más profundos llegan idioma por idioma. Este panel informa lo que está incluido y lo que aún falta.",
+    "Tiers 2, 3 and 4 not available yet": "Niveles 2, 3 y 4 aún no disponibles",
+    "Base language": "Idioma base",
+    "No language is loaded yet. Add a pack to open Life First.":
+      "Todavía no hay un idioma cargado. Agregue un paquete para abrir Vida primero.",
+    "Based on your saved local profile.": "Según su perfil local guardado.",
+    "Using sensible off-grid and travel defaults. Add your local profile to tune this.":
+      "Usando valores razonables para fuera de la red y viaje. Agregue su perfil local para ajustarlo.",
+    "gap": "falta",
+    "Still missing": "Aún falta",
+    "No scenario is available for this language yet.":
+      "Todavía no hay escenarios disponibles para este idioma.",
+    "Scenarios": "Escenarios",
+    "locked": "bloqueado",
+    "Locked": "Bloqueado",
+    "Play scenario": "Jugar escenario",
+    "You play": "Usted hace",
+    "Scout plays": "Scout hace",
+    "turns": "turnos",
+    "scenarios": "escenarios",
+    "No tier report is loaded yet.": "Todavía no hay un informe de niveles cargado.",
+    "Available": "Disponible",
+    "Content present, practice not available": "Contenido presente, práctica no disponible",
+    "Not available yet": "Aún no disponible",
+    "Not yet": "Aún no",
+    "Next tier": "Siguiente nivel",
+    "Tier": "Nivel",
+    "real": "real",
+    "partial": "parcial",
+    "architecture only": "solo arquitectura",
+    "unverified for": "sin verificar para",
+    "No language selected.": "Ningún idioma seleccionado.",
+    "Emergency": "Emergencia",
+    "Travel practical": "Viaje práctico",
+    "Daily life": "Vida diaria",
+    "Casual and social": "Casual y social",
+    "Medical and emergency": "Médico y emergencia",
+    "Power and water": "Energía y agua",
+    "Travel and safety": "Viaje y seguridad",
+    "Food": "Comida",
+    "Safety and people": "Seguridad y personas",
+    "Region and local rules": "Región y normas locales",
+    "Rig and system": "Equipo y sistema",
+    "Call for medical help": "Llamar para ayuda médica",
+    "Warn others about danger": "Avisar del peligro",
+    "Ask for medicine": "Pedir medicina",
+    "Fire emergency": "Emergencia de incendio",
+    "Accident on the road": "Accidente en el camino",
+    "Lost on the road": "Perdido en el camino",
+    "Find safe water and food": "Encontrar agua y comida segura",
+    "Find medical help on a trip": "Buscar ayuda médica de viaje",
+    "Shelter for the night": "Refugio para la noche",
+    "Find directions": "Pedir indicaciones",
+    "New pack is ready. Let's take a look together.":
+      "El paquete nuevo está listo. Vamos a verlo juntos.",
+    "I'll show one phrase at a time. No rush.":
+      "Te mostraré una frase a la vez. Sin prisa.",
+    "Let's look at this one together.": "Veamos esta juntos.",
+    "Nice — you got it.": "Bien — lo lograste.",
+    "No problem. Take another look. We will try again.":
+      "No hay problema. Mira otra vez. Lo intentamos de nuevo.",
+    "You said it clearly. Proud of you.": "Lo dijiste con claridad. Orgulloso de ti.",
+    "Good session today. Rest well. Come back when you want.":
+      "Buena sesión hoy. Descanse. Vuelva cuando quiera.",
+    "All done for now. Scout is resting.": "Todo listo por ahora. Scout descansa.",
+    "Hi, I'm Scout. Pick a mission and we'll learn together. No streaks, no pressure.":
+      "Hola, soy Scout. Elige una misión y aprenderemos juntos. Sin rachas ni presión.",
+    "Proud of you. Pick the next mission when you are ready.":
+      "Orgulloso de ti. Elige la próxima misión cuando quieras."
   };
 
   const SUPPORTED = ["en", "es"];
+  const LANGUAGE_LABELS = {
+    en: "English", es: "Español", zh: "中文", hi: "हिन्दी", fr: "Français",
+    ar: "العربية", bn: "বাংলা", pt: "Português", ru: "Русский", de: "Deutsch",
+    ja: "日本語", it: "Italiano", ko: "한국어", tr: "Türkçe", vi: "Tiếng Việt",
+    id: "Bahasa Indonesia", ur: "اردو", pl: "Polski"
+  };
   const ATTRS = ["placeholder", "aria-label", "title", "alt"];
   const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "CODE", "PRE", "TEXTAREA"]);
   const normalize = (value) => String(value == null ? "" : value).replace(/\s+/g, " ").trim();
+  const normalizeCode = (value) => {
+    const raw = String(value == null ? "" : value).trim().toLowerCase().split(/[-_]/)[0];
+    return /^[a-z]{2,12}$/.test(raw) ? raw : "en";
+  };
   let current = "en";
 
   const detect = () => {
     try {
       const params = new URLSearchParams(window.location.search || "");
       const fromUrl = params.get("lang");
-      if (fromUrl) return String(fromUrl).toLowerCase().startsWith("es") ? "es" : "en";
+      if (fromUrl) return normalizeCode(fromUrl);
     } catch (error) { /* keep looking */ }
     try {
-      return String(window.navigator.language || "").toLowerCase().startsWith("es") ? "es" : "en";
-    } catch (error) {
-      return "en";
-    }
+      const navigatorCode = String(window.navigator.language || "").toLowerCase();
+      if (navigatorCode.startsWith("es")) return "es";
+      if (navigatorCode) return normalizeCode(navigatorCode);
+    } catch (error) { /* keep looking */ }
+    return "en";
   };
 
   current = detect();
@@ -751,10 +850,12 @@
     const select = document.createElement("select");
     select.id = "offgrid-language-select";
     select.setAttribute("aria-label", t("Language"));
-    for (const code of SUPPORTED) {
+    const codes = SUPPORTED.slice();
+    if (current && !codes.includes(current)) codes.push(current);
+    for (const code of codes) {
       const option = document.createElement("option");
       option.value = code;
-      option.textContent = code === "es" ? "Español" : "English";
+      option.textContent = LANGUAGE_LABELS[code] || code.toUpperCase();
       if (code === current) option.selected = true;
       select.appendChild(option);
     }
@@ -764,7 +865,7 @@
   };
 
   const setLang = (code) => {
-    const next = String(code || "").toLowerCase().startsWith("es") ? "es" : "en";
+    const next = normalizeCode(code);
     try {
       const url = new URL(window.location.href);
       url.searchParams.set("lang", next);
@@ -774,14 +875,61 @@
     }
   };
 
-  const boot = () => {
-    if (document.documentElement) document.documentElement.lang = current === "es" ? "es" : "en";
+  let started = false;
+  const start = () => {
+    if (started) return;
+    started = true;
+    if (document.documentElement) document.documentElement.lang = current;
     apply(document.body);
     injectPicker();
     // Only the shell is observed.  Main panels and logs can hold user text,
     // so their dynamic text is translated at the source instead.
     observe(document.querySelector(".sidebar"));
     observe(document.querySelector(".topbar"));
+  };
+
+  const boot = () => {
+    let explicit = "";
+    try {
+      explicit = new URLSearchParams(window.location.search || "").get("lang") || "";
+    } catch (error) { /* no URL choice */ }
+    if (explicit) {
+      current = normalizeCode(explicit);
+      start();
+      return;
+    }
+    if (typeof fetch !== "function") {
+      start();
+      return;
+    }
+    // Follow the language chosen in setup (base language) when no URL
+    // override exists. Unknown translations fall back to English.
+    let settled = false;
+    const fallback = () => {
+      if (settled) return;
+      settled = true;
+      current = detect();
+      start();
+    };
+    const timer = setTimeout(fallback, 900);
+    fetch("/api/language-choice", {
+      headers: { Accept: "application/json" },
+      credentials: "same-origin",
+      cache: "no-store"
+    })
+      .then((response) => (response && response.ok ? response.json() : null))
+      .then((data) => {
+        if (settled) return;
+        const chosen = data && data.language ? normalizeCode(data.language) : "";
+        current = chosen || detect();
+        settled = true;
+        clearTimeout(timer);
+        start();
+      })
+      .catch(() => {
+        clearTimeout(timer);
+        fallback();
+      });
   };
 
   window.OffGridI18n = {

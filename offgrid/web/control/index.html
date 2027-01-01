@@ -260,18 +260,42 @@
               <button id="language-refresh" type="button" class="button small secondary">Refresh</button>
             </div>
             <div class="language-intro">
-              <p class="muted small">Learn practical phrases for emergencies, medical help, travel and safety from the offline phrasebook. Spanish is always included; add or remove optional language packs below. No account, model or network is needed.</p>
-              <figure class="language-scout-card">
-                <img id="language-scout" class="language-scout-art" src="./assets/characters/scout/scout-master-fixed-eyes.webp" alt="Scout" width="104" height="104" decoding="async">
-              </figure>
+              <p class="muted small">Learn practical phrases for your real life first, then survival, travel, everyday and social language. Every language is an optional pack; choose the language you speak and the language you want to learn below. No account, model or network is needed.</p>
+              <div id="language-scout-card" class="language-scout-card" data-mood="idle">
+                <figure class="language-scout-figure">
+                  <img id="language-scout" class="language-scout-art" src="./assets/characters/scout/scout-master-fixed-eyes.webp" alt="Scout" width="104" height="104" decoding="async">
+                </figure>
+                <div id="language-scout-bubble" class="language-scout-bubble" role="status" aria-live="polite">
+                  <p id="language-scout-bubble-text" class="language-scout-bubble-text">Hi, I'm Scout. Pick a phrase set and we'll practice together.</p>
+                  <p id="language-scout-echo" class="language-scout-echo" hidden></p>
+                </div>
+              </div>
             </div>
             <div class="language-course-row">
-              <label for="language-select">Course</label>
+              <label for="language-base">I speak</label>
+              <select id="language-base" autocomplete="off"></select>
+              <label for="language-select">I learn</label>
               <select id="language-select" autocomplete="off"></select>
             </div>
+            <p id="language-pair-status" class="muted small"></p>
+            <p id="language-empty" class="empty-note" hidden>No language packs are installed yet. Add a language you want to learn below, or choose one in setup.</p>
+            <details class="tool-section" id="language-life-section" open>
+              <summary>Life First</summary>
+              <p class="muted small">Every pack opens with words for your life: medical and emergency help, water, travel, food and local safety. Scout uses your local profile where one is saved.</p>
+              <div id="language-life-first" class="list-stack" aria-live="polite"></div>
+              <div class="button-row wrap">
+                <button id="language-start-life" type="button" class="button small primary">Start Life First lesson</button>
+              </div>
+            </details>
+            <details class="tool-section" id="language-scenarios-panel" open>
+              <summary>Scenario library</summary>
+              <p class="muted small">Role-play the learner's side of emergency, travel, daily and social situations. Emergency scenarios come right after Life First; daily and casual scenarios unlock with deeper tiers.</p>
+              <p id="language-scenario-counts" class="muted small"></p>
+              <div id="language-scenarios" class="list-stack" aria-live="polite"></div>
+            </details>
             <details class="tool-section" id="language-packs-panel">
               <summary>Language packs</summary>
-              <p class="muted small">Optional language packs are small data files. Spanish is always included. Removing a pack keeps your progress in learning.json; add it again to continue where you left off.</p>
+              <p class="muted small">Every language is an optional small data file. Removing a pack keeps your progress in learning.json; add it again to continue where you left off.</p>
               <div id="language-pack-list" class="list-stack" aria-live="polite"></div>
               <p id="language-pack-status" class="muted small" role="status" aria-live="polite"></p>
             </details>
@@ -332,6 +356,12 @@
             </div>
 
             <p id="language-honesty" class="muted small">Listening drills use the local voice or the written pronunciation guide. Voice playback, speech recognition and model translation are unverified roadmap items.</p>
+            <div id="language-honesty-flags" class="language-honesty-flags" aria-live="polite"></div>
+            <details class="tool-section" id="language-tiers-panel">
+              <summary>Depth tiers</summary>
+              <p class="muted small">Tier 1 is survival phrases. Deeper tiers arrive language by language. This panel reports what is shipped and what is still missing.</p>
+              <div id="language-tiers" class="list-stack" aria-live="polite"></div>
+            </details>
             <details class="tool-section" id="language-groups-panel">
               <summary>Phrase groups</summary>
               <div id="language-groups" class="list-stack" aria-live="polite"></div>
@@ -348,6 +378,14 @@
               <div class="card-head">
                 <h2>Your mission path</h2>
                 <button id="learn-refresh" type="button" class="button small secondary">Refresh</button>
+              </div>
+              <div id="learn-scout-card" class="language-scout-card learn-scout-card" data-mood="idle">
+                <figure class="language-scout-figure">
+                  <img id="learn-scout" class="language-scout-art" src="./assets/characters/scout/scout-master-fixed-eyes.webp" alt="Scout" width="72" height="72" decoding="async">
+                </figure>
+                <div id="learn-scout-bubble" class="language-scout-bubble" role="status" aria-live="polite">
+                  <p id="learn-scout-bubble-text" class="language-scout-bubble-text">Hi, I'm Scout. Pick a mission and we'll learn together. No streaks, no pressure.</p>
+                </div>
               </div>
               <p id="learn-profile-summary" class="muted small"></p>
               <p id="learn-personality" class="muted small"></p>

@@ -1,0 +1,172 @@
+{
+  "format": "offgrid.language-pack/1",
+  "pack_version": 1,
+  "code": "es",
+  "order": 1,
+  "name": "Spanish",
+  "native_name": "Español",
+  "direction": "ltr",
+  "content_status": "phrasebook-reviewed",
+  "review_note": "Human-written OffGrid phrasebook, reviewed 2026-12-30. Voice playback, speech recognition and model translation are unverified on a real phone for Spanish.",
+  "tiers": {
+    "1": {
+      "title": "Survival phrases",
+      "phrases": {
+        "help": {
+          "text": "¡Ayuda!",
+          "say": "ah-YOO-dah"
+        },
+        "emergency": {
+          "text": "Es una emergencia.",
+          "say": "ehs OO-nah eh-mehr-HEN-see-ah"
+        },
+        "call-police": {
+          "text": "Llame a la policía.",
+          "say": "YAH-meh ah lah poh-lee-SEE-ah"
+        },
+        "call-ambulance": {
+          "text": "Llame a una ambulancia.",
+          "say": "YAH-meh ah OO-nah ahm-boo-LAHN-see-ah"
+        },
+        "call-fire": {
+          "text": "Llame a los bomberos.",
+          "say": "YAH-meh ah lohs bohm-BEH-rohs"
+        },
+        "i-need-help": {
+          "text": "Necesito ayuda.",
+          "say": "neh-seh-SEE-toh ah-YOO-dah"
+        },
+        "accident": {
+          "text": "Hay un accidente.",
+          "say": "eye oon ahk-see-DEHN-teh"
+        },
+        "stay-with-me": {
+          "text": "Por favor, quédese conmigo.",
+          "say": "por fah-BOR, KEH-deh-seh kohn-MEE-goh"
+        },
+        "hurt": {
+          "text": "Estoy herido.",
+          "say": "ehs-TOY eh-REE-doh",
+          "note": "Say herida if you are female."
+        },
+        "chest-pain": {
+          "text": "Tengo dolor en el pecho.",
+          "say": "TEHN-goh doh-LOR ehn ehl PEH-choh"
+        },
+        "cannot-breathe": {
+          "text": "No puedo respirar bien.",
+          "say": "noh PWEH-doh rehs-pee-RAR byehn"
+        },
+        "allergic-penicillin": {
+          "text": "Soy alérgico a la penicilina.",
+          "say": "soy ah-LEHR-hee-koh ah lah peh-nee-see-LEE-nah",
+          "note": "Say alérgica if you are female."
+        },
+        "medicine": {
+          "text": "Necesito medicina.",
+          "say": "neh-seh-SEE-toh meh-dee-SEE-nah"
+        },
+        "hospital": {
+          "text": "¿Dónde está el hospital?",
+          "say": "DOHN-deh ehs-TAH ehl ohs-pee-TAHL"
+        },
+        "doctor": {
+          "text": "Necesito un médico.",
+          "say": "neh-seh-SEE-toh oon MEH-dee-koh"
+        },
+        "water": {
+          "text": "¿Dónde puedo conseguir agua potable?",
+          "say": "DOHN-deh PWEH-doh kohn-seh-GEER AH-gwah poh-TAH-bleh"
+        },
+        "unsafe-water": {
+          "text": "Esta agua no es segura para beber.",
+          "say": "EHS-tah AH-gwah noh ehs seh-GOO-rah PAH-rah beh-BEHR"
+        },
+        "food": {
+          "text": "Necesito comida.",
+          "say": "neh-seh-SEE-toh koh-MEE-dah"
+        },
+        "cannot-eat": {
+          "text": "No puedo comer esta comida.",
+          "say": "noh PWEH-doh koh-MEHR EHS-tah koh-MEE-dah"
+        },
+        "shelter": {
+          "text": "Necesito refugio.",
+          "say": "neh-seh-SEE-toh reh-FOO-hyoh"
+        },
+        "sleep": {
+          "text": "¿Dónde podemos dormir esta noche?",
+          "say": "DOHN-deh poh-DEH-mohs dor-MEER EHS-tah NOH-cheh"
+        },
+        "cold": {
+          "text": "Hace demasiado frío.",
+          "say": "AH-seh deh-mah-SYAH-doh FREE-oh"
+        },
+        "safe-place": {
+          "text": "¿Es seguro este lugar?",
+          "say": "ehs seh-GOO-roh EHS-teh loo-GAR"
+        },
+        "lost": {
+          "text": "Estoy perdido.",
+          "say": "ehs-TOY pehr-DEE-doh",
+          "note": "Say perdida if you are female."
+        },
+        "nearest-town": {
+          "text": "¿Dónde está el pueblo más cercano?",
+          "say": "DOHN-deh ehs-TAH ehl PWEH-bloh mahs sehr-KAH-noh"
+        },
+        "show-map": {
+          "text": "Por favor, muéstreme en el mapa.",
+          "say": "por fah-BOR, MWEHS-treh-meh ehn ehl MAH-pah"
+        },
+        "road-north": {
+          "text": "¿Qué camino va al norte?",
+          "say": "keh kah-MEE-noh bah ahl NOR-teh"
+        },
+        "fire": {
+          "text": "Hay un incendio.",
+          "say": "eye oon een-SEHN-dyoh"
+        },
+        "building-unsafe": {
+          "text": "El edificio no es seguro.",
+          "say": "ehl eh-DEE-fee-syoh noh ehs seh-GOO-roh"
+        },
+        "do-not-enter": {
+          "text": "No entre.",
+          "say": "noh EHN-treh"
+        },
+        "careful": {
+          "text": "¡Cuidado!",
+          "say": "kwee-DAH-doh"
+        },
+        "do-not-understand": {
+          "text": "No entiendo.",
+          "say": "noh ehn-TYEHN-doh"
+        },
+        "speak-english": {
+          "text": "¿Habla inglés?",
+          "say": "AH-blah een-GLEHS"
+        }
+      }
+    },
+    "2": {
+      "title": "Everyday vocabulary and sentence building",
+      "vocabulary": [],
+      "sentence_building": [],
+      "note": "No verified Tier 2 content is available yet. Only Tier 1 is shipped."
+    },
+    "3": {
+      "title": "Grammar and conversation practice",
+      "grammar": [],
+      "conversation": [],
+      "note": "No verified Tier 3 content is available yet. Only Tier 1 is shipped."
+    },
+    "4": {
+      "title": "Fluency practice",
+      "dialogues": [],
+      "listening": [],
+      "free_form": [],
+      "note": "No verified Tier 4 content is available yet. Only Tier 1 is shipped."
+    }
+  }
+}
