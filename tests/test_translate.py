@@ -1078,7 +1078,7 @@ console.log(JSON.stringify({
             re.search(r'const ASSET_VERSION = "([^"]+)"', worker).group(1),
             re.search(r'const CACHE_VERSION = "([^"]+)"', worker).group(1),
         }
-        self.assertEqual(versions, {"2026-12-30.2"})
+        self.assertEqual(versions, {"2026-12-31.2"})
 
     def test_spanish_web_scripts_have_valid_javascript_syntax(self):
         node = shutil.which("node")
