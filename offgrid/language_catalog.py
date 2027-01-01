@@ -353,6 +353,28 @@ LANGUAGES: Tuple[Dict[str, Any], ...] = (
                  'do-not-enter': {'text': 'Không được vào.', 'say': 'kawng duh-uk vow'},
                  'speak-english': {'text': 'Bạn có nói tiếng Anh không?',
                                    'say': 'bahn kaw noy tee-eng ahn kawng'}}},
+    {'code': 'id',
+     'name': 'Indonesian',
+     'native_name': 'Bahasa Indonesia',
+     'direction': 'ltr',
+     'content_status': 'starter-set-dictionary-checked',
+     'review_note': 'Indonesian starter set checked against dictionaries and reference guides. Not reviewed by a '
+                    'native speaker; voice playback, speech recognition and model translation are unverified '
+                    'roadmap items.',
+     'phrases': {'help': {'text': 'Tolong!', 'say': 'TOH-long'},
+                 'i-need-help': {'text': 'Saya butuh bantuan.', 'say': 'SAH-yah BOO-tooh bahn-TOO-ahn'},
+                 'call-ambulance': {'text': 'Panggil ambulans!', 'say': 'PAHNG-geel ahm-boo-lahns'},
+                 'doctor': {'text': 'Saya butuh dokter.', 'say': 'SAH-yah BOO-tooh DOK-ter'},
+                 'hospital': {'text': 'Di mana rumah sakit?', 'say': 'dee MAH-nah ROO-mah SAH-keet'},
+                 'medicine': {'text': 'Saya butuh obat.', 'say': 'SAH-yah BOO-tooh OH-baht'},
+                 'food': {'text': 'Saya butuh makanan.', 'say': 'SAH-yah BOO-tooh mah-KAH-nahn'},
+                 'water': {'text': 'Di mana saya bisa dapat air minum?',
+                           'say': 'dee MAH-nah SAH-yah BEE-sah DAH-paht ah-eer MEE-noom'},
+                 'lost': {'text': 'Saya tersesat.', 'say': 'SAH-yah ter-SEH-saht'},
+                 'careful': {'text': 'Hati-hati!', 'say': 'HAH-tee HAH-tee'},
+                 'do-not-enter': {'text': 'Jangan masuk!', 'say': 'JAHNG-ahn MAH-sook'},
+                 'speak-english': {'text': 'Apakah Anda bisa berbahasa Inggris?',
+                                   'say': 'ah-PAH-kah AHN-dah BEE-sah ber-bah-HAH-sah EENG-grees'}}},
 )
 
 _BY_CODE: Dict[str, Dict[str, Any]] = {item["code"]: item for item in LANGUAGES}
