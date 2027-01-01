@@ -1,12 +1,23 @@
-/* OffGrid Command Center: offline language lab (Spanish phrase drills). */
+/* OffGrid Command Center: offline language lab (phrase drills for many languages). */
 "use strict";
 
   /* ---------------------------------------------------------------- */
-  /* Language lab (Spanish phrase drills)                            */
+  /* Language lab (offline phrase drills)                             */
   /* ---------------------------------------------------------------- */
 
   const languageTr = (value) =>
     typeof offgridTr === "function" ? offgridTr(value) : value;
+
+  const languageCourse = () => {
+    const info = state.language && typeof state.language === "object" ? state.language : {};
+    return info.course && typeof info.course === "object" ? info.course : {};
+  };
+
+  const languageCourseCode = () =>
+    String(languageCourse().target_language || state.languageCode || "es");
+
+  const languageDirection = () =>
+    String(languageCourse().direction || "ltr") === "rtl" ? "rtl" : "ltr";
 
   const languageSkillLabel = (skill) => {
     const labels = {
@@ -44,6 +55,29 @@
     box.hidden = false;
     box.className = "feedback-box " + (kind === "bad" ? "bad" : "good");
     box.appendChild(make("p", { text: String(message) }));
+  };
+
+  const renderLanguageSelector = (info) => {
+    const select = byId("language-select");
+    if (!select) return;
+    const languages = Array.isArray(info && info.languages) ? info.languages : [];
+    const course = info && info.course && typeof info.course === "object" ? info.course : {};
+    const current = String(course.target_language || (info && info.selected_language) || state.languageCode || "es");
+    clearNode(select);
+    languages.forEach((item) => {
+      const code = String((item && item.code) || "");
+      if (!code) return;
+      const name = String(item.name || code);
+      const native = String(item.native_name || "");
+      const count = Number(item.phrase_count || 0);
+      select.appendChild(make("option", {
+        value: code,
+        text: name + (native && native !== name ? " (" + native + ")" : "") +
+          " · " + count + " " + languageTr("phrases")
+      }));
+    });
+    select.value = current;
+    select.setAttribute("dir", "ltr");
   };
 
   const renderLanguageGroups = (data) => {
@@ -95,7 +129,7 @@
         return languageTr(String(group.label || "")) + " " + languageTr("practice");
       }
     }
-    return languageTr(String((lesson && lesson.title) || "Spanish phrase lesson"));
+    return languageTr(String((lesson && lesson.title) || "Phrase lesson"));
   };
 
   const renderLanguageMastery = (data) => {
@@ -103,6 +137,9 @@
     if (!container) return;
     clearNode(container);
     const records = Array.isArray(data && data.records) ? data.records : [];
+    const course = data && data.course && typeof data.course === "object" ? data.course : {};
+    const dir = String(course.direction || "ltr") === "rtl" ? "rtl" : "ltr";
+    const langCode = String(course.target_language || "es");
     if (!records.length) {
       container.appendChild(make("p", {
         className: "empty-note",
@@ -119,10 +156,11 @@
         percent + "%",
         languageTr("mesh text") + " " + Number(row.mesh_bytes || 0) + "/" + Number(row.mesh_limit_bytes || 200) + " " + languageTr("UTF-8 bytes")
       ].join(" · ");
+      const targetText = String(row.target || row.es || row.id || "");
       container.appendChild(make("article", { className: "list-item language-phrase" }, [
         make("div", { className: "item-main" }, [
-          make("strong", { text: String(row.es || row.id || "") }),
-          make("span", { className: "item-detail", text: String(row.en || "") }),
+          make("strong", { text: targetText, dir: dir, lang: langCode }),
+          make("span", { className: "item-detail", text: String(row.en || ""), dir: "ltr", lang: "en" }),
           make("span", { className: "muted small", text: detail }),
           make("div", { className: "mastery-track", "aria-hidden": "true" }, [
             make("div", { className: "mastery-fill", style: "width: " + percent + "%" })
@@ -136,6 +174,10 @@
   const renderLanguage = (data) => {
     const info = data && typeof data === "object" ? data : {};
     state.language = info;
+    const course = info.course && typeof info.course === "object" ? info.course : {};
+    const code = String(course.target_language || info.selected_language || state.languageCode || "es");
+    state.languageCode = code;
+    renderLanguageSelector(info);
     const progress = info.progress || {};
     const streak = Number(progress.streak_days || 0);
     setText("language-streak", streak + " " + languageTr(streak === 1 ? "day" : "days"));
@@ -157,18 +199,27 @@
     }
     const honesty = info.honesty || {};
     if (honesty.phone_note) setText("language-honesty", languageTr(String(honesty.phone_note)));
-    const course = info.course || {};
     const phrasebook = info.phrasebook || {};
     const mesh = info.mesh_text || {};
-    setText(
-      "language-source-note",
-      [
-        languageTr("Source: the human-written OffGrid phrasebook."),
-        String(phrasebook.phrases || 0) + " " + languageTr("phrases"),
-        languageTr("reviewed") + " " + String(course.phrasebook_reviewed_at || phrasebook.reviewed_at || ""),
-        languageTr("mesh text") + " " + Number(mesh.max_bytes || 200) + " " + languageTr("UTF-8 bytes")
-      ].join(" · ")
-    );
+    const pieces = [];
+    if (code === "es") {
+      pieces.push(languageTr("Source: the human-written OffGrid phrasebook."));
+      pieces.push(String(phrasebook.phrases || 0) + " " + languageTr("phrases"));
+      pieces.push(languageTr("reviewed") + " " + String(course.phrasebook_reviewed_at || phrasebook.reviewed_at || ""));
+    } else {
+      pieces.push(languageTr("Source: the OffGrid phrasebook."));
+      const languageName = String(course.target_language_name || "");
+      const nativeName = String(course.native_name || "");
+      if (languageName) pieces.push(languageName + (nativeName ? " (" + nativeName + ")" : ""));
+      pieces.push(
+        String(phrasebook.phrases || 0) + " " + languageTr("of") + " " +
+        String(phrasebook.total || 0) + " " + languageTr("phrases")
+      );
+      pieces.push(languageTr("starter set"));
+      pieces.push(languageTr("not reviewed by a native speaker"));
+    }
+    pieces.push(languageTr("mesh text") + " " + Number(mesh.max_bytes || 200) + " " + languageTr("UTF-8 bytes"));
+    setText("language-source-note", pieces.join(" · "));
     renderLanguageGroups(info);
     renderLanguageMastery(info);
     const active = info.active_lesson;
@@ -185,9 +236,11 @@
     }
   };
 
-  const loadLanguage = async () => {
+  const loadLanguage = async (code) => {
     try {
-      const data = await request("/api/language");
+      const wanted = String(code || state.languageCode || "").trim().toLowerCase();
+      const path = wanted ? "/api/language?lang=" + encodeURIComponent(wanted) : "/api/language";
+      const data = await request(path);
       renderLanguage(data);
     } catch (error) {
       setError("language-error", friendlyApiError(error, "Language drills could not load."));
@@ -230,6 +283,8 @@
     state.languageStep = index;
     const step = steps[index] || {};
     const skill = String(step.skill || "reading").toLowerCase();
+    const dir = languageDirection();
+    const langCode = languageCourseCode();
     panel.hidden = false;
     setText("language-lesson-title", languageLessonTitle(lesson));
     setText("language-skill", languageSkillLabel(skill));
@@ -239,14 +294,22 @@
       fill.style.width = Math.round(((index + 1) / Math.max(1, steps.length)) * 100) + "%";
     }
     setText("language-prompt", languageTr(String(step.prompt || "")));
-    const sourceText = skill === "reading"
-      ? String(step.target_text || "")
-      : String(step.source_text || "");
-    setText("language-source", sourceText);
+    const reading = skill === "reading";
+    const sourceNode = byId("language-source");
+    setText("language-source", reading ? String(step.target_text || "") : String(step.source_text || ""));
+    if (sourceNode) {
+      sourceNode.setAttribute("dir", reading ? dir : "ltr");
+      sourceNode.setAttribute("lang", reading ? langCode : "en");
+    }
+    const sayNode = byId("language-say");
     setText(
       "language-say",
       step.say ? languageTr("Pronunciation guide") + ": " + String(step.say) : ""
     );
+    if (sayNode) {
+      sayNode.setAttribute("dir", "ltr");
+      sayNode.setAttribute("lang", "en");
+    }
     const meshNote = byId("language-mesh-note");
     if (meshNote) {
       if (skill === "writing") {
@@ -266,18 +329,23 @@
     if (revealText) {
       revealText.hidden = true;
       revealText.textContent = String(step.target_text || "");
+      revealText.setAttribute("dir", dir);
+      revealText.setAttribute("lang", langCode);
     }
     const optionsBox = byId("language-options");
     if (optionsBox) {
       clearNode(optionsBox);
       const options = Array.isArray(step.options) ? step.options : [];
       if (skill === "reading" || skill === "listening") {
+        const targetOptions = skill === "listening";
         optionsBox.hidden = false;
         options.forEach((option) => {
           optionsBox.appendChild(make("button", {
             type: "button",
             className: "button small secondary language-option",
             text: String(option),
+            dir: targetOptions ? dir : "ltr",
+            lang: targetOptions ? langCode : "en",
             on: { click: () => submitLanguageAnswer(String(option)) }
           }));
         });
@@ -292,6 +360,8 @@
       if (input) {
         input.value = "";
         input.disabled = false;
+        input.setAttribute("dir", dir);
+        input.setAttribute("lang", langCode);
       }
       const writeBtn = byId("language-write-submit");
       if (writeBtn) writeBtn.disabled = false;
@@ -321,7 +391,10 @@
     setLanguageFeedback("", "");
     const status = byId("language-status");
     if (status) status.textContent = languageTr("Building offline phrase drills…");
-    const body = { mode: String(mode || "daily") };
+    const body = {
+      mode: String(mode || "daily"),
+      language: String(state.languageCode || languageCourseCode())
+    };
     if (group) body.group = String(group);
     const dailyBtn = byId("language-start-daily");
     const reviewBtn = byId("language-start-review");
@@ -341,6 +414,7 @@
       state.languageAnswers = {};
       state.languageStep = 0;
       state.languageLastResult = null;
+      if (data.target_language) state.languageCode = String(data.target_language);
       if (status) status.textContent = "";
       renderLanguageStep();
       const panel = byId("language-lesson");
@@ -353,6 +427,9 @@
       setError("language-error", message);
       toast(message, true);
       if (state.language) renderLanguage(state.language);
+    } finally {
+      if (dailyBtn) dailyBtn.disabled = false;
+      if (reviewBtn) reviewBtn.disabled = Number((state.language && state.language.mastery || {}).due || 0) <= 0;
     }
   };
 
@@ -384,11 +461,11 @@
           info.mastery.due = result.progress.due;
         }
         info.mastery = info.mastery || {};
-        info.mastery.total = info.mastery.total || result.progress.total || 33;
+        info.mastery.total = info.mastery.total || result.progress.total || 0;
         state.language = info;
         const streak = Number(result.progress.streak_days || 0);
         setText("language-streak", streak + " " + languageTr(streak === 1 ? "day" : "days"));
-        setText("language-mastered", Number(info.mastery.mastered || 0) + " / " + Number(info.mastery.total || 33));
+        setText("language-mastered", Number(info.mastery.mastered || 0) + " / " + Number(info.mastery.total || result.progress.total || 0));
         setText("language-due", String(info.mastery.due || 0));
         const daily = result.progress.daily || {};
         setText(
@@ -476,6 +553,13 @@
     const step = steps[Number(state.languageStep || 0)] || {};
     const text = String(step.audio_text || step.target_text || "");
     if (!text) return;
+    if (languageCourseCode() !== "es") {
+      setText(
+        "language-audio-status",
+        languageTr("A voice for this language is not available or verified. Use the pronunciation guide.")
+      );
+      return;
+    }
     setText("language-audio-status", languageTr("Preparing local speech…"));
     if (typeof requestFieldSpeech !== "function") {
       setText("language-audio-status", languageTr("Local speech is not available. Use the pronunciation guide."));
@@ -522,13 +606,20 @@
     if (refresh) refresh.addEventListener("click", () => {
       loadLanguage().then(() => toast(languageTr("Language drills refreshed.")));
     });
+    const select = byId("language-select");
+    if (select) select.addEventListener("change", () => {
+      const code = String(select.value || "es");
+      resetLanguageLesson();
+      state.languageCode = code;
+      loadLanguage(code);
+    });
     const form = byId("language-write-form");
     if (form) form.addEventListener("submit", (event) => {
       event.preventDefault();
       const input = byId("language-write-input");
       const value = input ? String(input.value || "").trim() : "";
       if (!value) {
-        setError("language-error", languageTr("Write the Spanish phrase first."));
+        setError("language-error", languageTr("Write the phrase first."));
         return;
       }
       submitLanguageAnswer(value);

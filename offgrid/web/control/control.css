@@ -599,3 +599,9 @@ input:focus:not(:focus-visible), select:focus:not(:focus-visible), textarea:focu
 .language-options .language-option { width: 100%; text-align: left; justify-content: flex-start; }
 .language-phrase { align-items: flex-start; gap: 0.5rem; }
 .language-phrase .mastery-track { margin-top: 0.3rem; }
+.language-course-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin: 0.5rem 0; }
+.language-course-row label { font-weight: 600; }
+.language-course-row select { min-height: 44px; max-width: 100%; }
+.language-panel [dir="rtl"] { text-align: right; unicode-bidi: isolate; }
+.language-options .language-option[dir="rtl"] { text-align: right; justify-content: flex-end; }
+.language-panel input[dir="rtl"] { text-align: right; }

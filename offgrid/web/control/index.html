@@ -259,7 +259,11 @@
               </div>
               <button id="language-refresh" type="button" class="button small secondary">Refresh</button>
             </div>
-            <p class="muted small">Learn Spanish phrases for emergencies, medical help, travel and safety from the verified phrasebook. No account, model or network is needed.</p>
+            <p class="muted small">Learn practical phrases for emergencies, medical help, travel and safety in 17 languages from the offline phrasebook. No account, model or network is needed.</p>
+            <div class="language-course-row">
+              <label for="language-select">Course</label>
+              <select id="language-select" autocomplete="off"></select>
+            </div>
             <div class="learn-stats" aria-label="Language progress">
               <div class="stat-pill"><span class="label">Streak</span><strong id="language-streak">0 days</strong></div>
               <div class="stat-pill"><span class="label">Phrases mastered</span><strong id="language-mastered">0 / 33</strong></div>
@@ -295,7 +299,7 @@
                 </div>
                 <div id="language-options" class="choice-list language-options" hidden></div>
                 <form id="language-write-form" class="step-form" hidden>
-                  <label for="language-write-input">Your Spanish answer</label>
+                  <label for="language-write-input">Your answer</label>
                   <input id="language-write-input" type="text" maxlength="200" autocomplete="off" spellcheck="false">
                   <div class="button-row">
                     <button id="language-write-submit" type="submit" class="button primary">Check answer</button>
@@ -316,7 +320,7 @@
               </div>
             </div>
 
-            <p id="language-honesty" class="muted small">Listening drills use the local voice or the written pronunciation guide. Spanish voice and speech recognition are not verified on phone hardware.</p>
+            <p id="language-honesty" class="muted small">Listening drills use the local voice or the written pronunciation guide. Voice playback, speech recognition and model translation are unverified roadmap items.</p>
             <details class="tool-section" id="language-groups-panel">
               <summary>Phrase groups</summary>
               <div id="language-groups" class="list-stack" aria-live="polite"></div>

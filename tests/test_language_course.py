@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from offgrid import language_course, phrasebook, translate
+from offgrid import language_catalog, language_course, phrasebook, translate
 from offgrid.control_route_policy import ALLOWED_GET_PATHS, ALLOWED_POST_PATHS
 from offgrid.language_course import LanguageCourse, MESH_MAX_BYTES
 from offgrid.learning_game import LearningError, LearningGame, LearningStore
@@ -248,11 +248,14 @@ class LanguageCourseTests(unittest.TestCase):
         self.assertTrue(state_file.is_file())
         saved = json.loads(state_file.read_text(encoding="utf-8"))
         self.assertIn("language", saved)
-        self.assertTrue(saved["language"]["records"])
+        self.assertEqual(saved["language"]["version"], language_course.STATE_VERSION)
+        self.assertEqual(saved["language"]["selected"], "es")
+        es_course = saved["language"]["courses"]["es"]
+        self.assertTrue(es_course["records"])
         self.assertGreater(saved["progress"]["xp"], 0)
         self.assertEqual(saved["progress"]["streak_days"], 1)
         self.assertEqual(saved["progress"]["completed_lessons"], 1)
-        self.assertEqual(saved["language"]["daily"]["lessons_completed"], 1)
+        self.assertEqual(es_course["daily"]["lessons_completed"], 1)
         overview = self.course.overview()
         self.assertTrue(overview["daily"]["done_today"])
         self.assertEqual(overview["progress"]["streak_days"], 1)
@@ -267,13 +270,16 @@ class LanguageCourseTests(unittest.TestCase):
         self.assertEqual(self.course.overview()["progress"]["streak_days"], 1)
 
         saved["language"]["junk"] = {"bad": True}
-        saved["language"]["records"]["help"]["mastery"] = 9
+        saved["language"]["courses"]["zz"] = {"records": {"help": {"mastery": 1.0}}}
+        saved["language"]["courses"]["es"]["records"]["help"]["mastery"] = 9
         state_file.write_text(json.dumps(saved), encoding="utf-8")
         exported = game.export_data()
         self.assertIn("language", exported)
-        self.assertTrue(exported["language"]["records"])
+        exported_es = exported["language"]["courses"]["es"]
+        self.assertTrue(exported_es["records"])
         self.assertNotIn("junk", exported["language"])
-        self.assertEqual(exported["language"]["records"]["help"]["mastery"], 1.0)
+        self.assertNotIn("zz", exported["language"]["courses"])
+        self.assertEqual(exported_es["records"]["help"]["mastery"], 1.0)
         game.reset_progress()
         overview = self.course.overview()
         self.assertEqual(overview["mastery"]["touched"], 0)
@@ -302,9 +308,220 @@ class LanguageCourseTests(unittest.TestCase):
         normalized = language_course.normalize_language_state(
             {"records": {"help": {"mastery": 9, "attempts": "bad"}}, "active_lesson": {"lesson_id": "x"}}
         )
-        self.assertEqual(normalized["records"]["help"]["mastery"], 1.0)
-        self.assertEqual(normalized["records"]["help"]["attempts"], 0)
-        self.assertIsNone(normalized["active_lesson"])
+        migrated = normalized["courses"]["es"]
+        self.assertEqual(migrated["records"]["help"]["mastery"], 1.0)
+        self.assertEqual(migrated["records"]["help"]["attempts"], 0)
+        self.assertIsNone(migrated["active_lesson"])
+        self.assertEqual(normalized["selected"], "es")
+
+    def test_every_registered_language_has_groups_coverage_and_honest_flags(self):
+        all_codes = {item["id"] for item in phrasebook.PHRASES}
+        script_ranges = {
+            "zh": ((0x4E00, 0x9FFF),),
+            "hi": ((0x0900, 0x097F),),
+            "ar": ((0x0600, 0x06FF),),
+            "bn": ((0x0980, 0x09FF),),
+            "ru": ((0x0400, 0x04FF),),
+            "ja": ((0x3040, 0x30FF), (0x4E00, 0x9FFF)),
+            "ko": ((0xAC00, 0xD7AF),),
+            "ur": ((0x0600, 0x06FF),),
+        }
+        expected_rtl = {"ar", "ur"}
+        self.assertEqual(language_catalog.language_codes()[0], "es")
+        for info in language_catalog.LANGUAGES:
+            code = info["code"]
+            with self.subTest(language=code):
+                overview = self.course.overview(code)
+                self.assertEqual(overview["selected_language"], code)
+                self.assertEqual(overview["course"]["target_language"], code)
+                self.assertEqual(overview["course"]["direction"], "rtl" if code in expected_rtl else "ltr")
+                self.assertEqual(len(overview["groups"]), 4)
+                self.assertTrue(all(group["total"] > 0 for group in overview["groups"]))
+                rows = overview["records"]
+                self.assertEqual(overview["mastery"]["total"], len(rows))
+                self.assertEqual(sum(group["total"] for group in overview["groups"]), len(rows))
+                self.assertEqual(len(overview["units"]), 4)
+                ids = [row["id"] for row in rows]
+                self.assertEqual(len(ids), len(set(ids)))
+                self.assertTrue(set(ids) <= all_codes)
+                targets = [row["target"] for row in rows]
+                self.assertEqual(len(targets), len(set(targets)))
+                listed = {item["code"]: item for item in overview["languages"]}
+                self.assertEqual(listed[code]["phrase_count"], len(rows))
+                if code == "es":
+                    self.assertEqual(set(ids), all_codes)
+                    self.assertEqual(len(rows), 33)
+                else:
+                    self.assertEqual(set(ids), set(language_catalog.STARTER_PHRASE_IDS))
+                    self.assertEqual(len(rows), len(language_catalog.STARTER_PHRASE_IDS))
+                    self.assertEqual(overview["phrasebook"]["missing"], 33 - len(rows))
+                    self.assertIn("unverified", overview["honesty"]["phone_note"])
+                    self.assertIn("or tested on a phone", overview["honesty"]["phone_note"])
+                    self.assertIn("not reviewed by a native speaker", overview["honesty"]["phone_note"])
+                for row in rows:
+                    self.assertEqual(row["language"], code)
+                    self.assertTrue(row["target"].strip())
+                    self.assertTrue(row["en"].strip())
+                    self.assertNotEqual(phrasebook._fold(row["target"]), phrasebook._fold(row["en"]))
+                    self.assertTrue(row["say"].strip())
+                    self.assertFalse(any(ch.isdigit() for ch in row["say"]))
+                    self.assertNotIn("<", row["target"])
+                    self.assertNotIn(">", row["target"])
+                    self.assertTrue(row["mesh_fits"], row["id"])
+                    self.assertLessEqual(row["mesh_bytes"], 200)
+                    self.assertEqual(row["mesh_bytes"], len(row["target"].encode("utf-8")))
+                if code in script_ranges:
+                    ranges = script_ranges[code]
+                    self.assertTrue(any(
+                        any(lo <= ord(ch) <= hi for ch in row["target"] for lo, hi in ranges)
+                        for row in rows
+                    ), code)
+                honesty = overview["honesty"]
+                drills = honesty["drills"]
+                if code == "es":
+                    self.assertIs(drills["reading"]["verified_on_phone"], True)
+                    self.assertIs(drills["writing"]["verified_on_phone"], True)
+                else:
+                    for skill in ("reading", "writing", "listening", "speaking"):
+                        self.assertIs(drills[skill]["verified_on_phone"], False)
+                self.assertIs(drills["listening"]["verified_on_phone"], False)
+                self.assertIs(drills["speaking"]["verified_on_phone"], False)
+                for marker in ("voice_playback", "speech_recognition", "model_translation"):
+                    self.assertEqual(honesty[marker]["status"], "unverified-roadmap")
+                    self.assertIs(honesty[marker]["verified_on_phone"], False)
+                lesson = self.course.start_lesson("group", "safety", limit=3, language=code)
+                self.assertEqual(lesson["target_language"], code)
+                self.assertEqual(len(lesson["steps"]), 3)
+                self.assertEqual([step["skill"] for step in lesson["steps"]], ["reading", "listening", "writing"])
+                for step in lesson["steps"]:
+                    self.assertIn(step["phrase_id"], ids)
+                    if code != "es":
+                        self.assertNotIn("Spanish", step["prompt"])
+                        self.assertNotIn("Spanish", step["hint"])
+                        self.assertNotIn("Spanish", step["explanation"])
+                writing = lesson["steps"][2]
+                answer = self.course.answer(lesson["lesson_id"], 2, writing["answer"])
+                self.assertTrue(answer["correct"], code)
+                self.assertEqual(answer["progress"]["language"], code)
+                self.assertGreater(answer["xp_awarded"], 0)
+                self.assertEqual(lesson["honesty"]["language"], code)
+
+    def test_progress_is_separate_per_language_and_shares_xp_streak(self):
+        codes = [code for code in language_catalog.language_codes() if code != "es"]
+        if not codes:
+            self.skipTest("only Spanish is registered yet")
+        other = codes[0]
+        es_lesson = self.course.start_lesson("daily", language="es")
+        for index, step in enumerate(es_lesson["steps"]):
+            result = self.course.answer(es_lesson["lesson_id"], index, step["answer"])
+        self.assertTrue(result["completed"])
+        self.assertEqual(result["progress"]["xp"], 80)
+        self.assertEqual(result["progress"]["streak_days"], 1)
+        other_overview = self.course.overview(other)
+        self.assertEqual(other_overview["mastery"]["touched"], 0)
+        self.assertEqual(other_overview["daily"]["lessons_completed"], 0)
+        self.assertEqual(other_overview["progress"]["xp"], 80)
+        self.assertEqual(other_overview["progress"]["language_lessons"], 0)
+
+        other_lesson = self.course.start_lesson("daily", language=other)
+        self.assertEqual(other_lesson["target_language"], other)
+        for index, step in enumerate(other_lesson["steps"]):
+            result = self.course.answer(other_lesson["lesson_id"], index, step["answer"])
+        self.assertTrue(result["completed"])
+        self.assertEqual(result["progress"]["xp"], 160)
+        self.assertEqual(result["progress"]["streak_days"], 1)
+        self.assertEqual(result["progress"]["total"], len(language_course.phrases_for(other)))
+        self.assertEqual(result["progress"]["daily"]["lessons_completed"], 1)
+        self.assertEqual(result["progress"]["language_lessons"], 1)
+
+        es_overview = self.course.overview("es")
+        other_overview = self.course.overview(other)
+        self.assertEqual(es_overview["mastery"]["touched"], len(es_lesson["steps"]))
+        self.assertEqual(es_overview["daily"]["lessons_completed"], 1)
+        self.assertEqual(other_overview["mastery"]["touched"], len(other_lesson["steps"]))
+        self.assertEqual(other_overview["daily"]["lessons_completed"], 1)
+        self.assertEqual(es_overview["progress"]["xp"], 160)
+        self.assertEqual(other_overview["progress"]["xp"], 160)
+        state_file = self.root / ".offgrid" / "command-center" / "learning.json"
+        saved = json.loads(state_file.read_text(encoding="utf-8"))
+        courses = saved["language"]["courses"]
+        self.assertIn("es", courses)
+        self.assertIn(other, courses)
+        self.assertEqual(len(courses["es"]["records"]), len(es_lesson["steps"]))
+        self.assertEqual(len(courses[other]["records"]), len(other_lesson["steps"]))
+        self.assertIn("emergency", courses["es"]["records"])
+        self.assertNotIn("emergency", courses[other]["records"])
+        self.assertIn("doctor", courses[other]["records"])
+        self.assertNotIn("doctor", courses["es"]["records"])
+        self.assertEqual(saved["language"]["selected"], other)
+        with self.assertRaises(LearningError):
+            self.course.answer("language-missing", 0, "x")
+
+    def test_legacy_single_course_state_migrates_to_spanish(self):
+        today = language_course._today(self.clock)
+        state = self.store.load()
+        state["progress"].update({"xp": 160, "completed_lessons": 2, "streak_days": 1, "last_completed_date": today})
+        state["language"] = {
+            "version": 1,
+            "target": "es",
+            "records": {
+                "help": {
+                    "mastery": 0.6,
+                    "attempts": 2,
+                    "correct": 2,
+                    "wrong": 0,
+                    "interval_days": 4,
+                    "next_review": "2027-01-05T00:00:00Z",
+                    "last_seen": "2026-12-31T00:00:00Z",
+                    "last_result": "correct",
+                }
+            },
+            "skills": {"reading": {"attempts": 2, "correct": 2, "wrong": 0}},
+            "history": [
+                {
+                    "lesson_id": "language-old",
+                    "mode": "daily",
+                    "group": "",
+                    "title": "Daily Spanish lesson",
+                    "phrase_ids": ["help"],
+                    "steps": 1,
+                    "xp": 30,
+                    "wrong": 0,
+                    "completed_at": "2026-12-31T00:00:00Z",
+                }
+            ],
+            "active_lesson": None,
+            "daily": {"date": today, "lessons_completed": 1, "target": 1},
+        }
+        state["junk"] = {"drop": True}
+        self.store.save(state)
+        overview = self.course.overview()
+        self.assertEqual(overview["selected_language"], "es")
+        self.assertEqual(overview["progress"]["xp"], 160)
+        self.assertEqual(overview["mastery"]["touched"], 1)
+        self.assertEqual(overview["daily"]["lessons_completed"], 1)
+        row = next(item for item in overview["records"] if item["id"] == "help")
+        self.assertEqual(row["mastery"], 0.6)
+        exported = LearningGame(self.root, clock=self.clock).export_data()
+        self.assertEqual(exported["language"]["version"], language_course.STATE_VERSION)
+        self.assertEqual(exported["language"]["selected"], "es")
+        self.assertEqual(exported["language"]["courses"]["es"]["records"]["help"]["mastery"], 0.6)
+        self.assertNotIn("junk", exported["language"])
+
+    def test_text_normalization_handles_scripts_and_rtl(self):
+        norm = language_course._norm_text
+        self.assertEqual(norm("Llame a la policía.", "es"), norm("llame a la policia", "es"))
+        self.assertTrue(norm("救命！", "zh"))
+        self.assertEqual(norm("救 命", "zh"), norm("救命", "zh"))
+        self.assertNotEqual(norm("が", "ja"), norm("か", "ja"))
+        self.assertNotEqual(norm("मैं", "hi"), norm("म", "hi"))
+        self.assertTrue(norm("সাহায্য", "bn"))
+        self.assertEqual(norm("أَنا", "ar"), norm("انا", "ar"))
+        self.assertEqual(norm("أنا", "ar"), norm("انا", "ar"))
+        self.assertEqual(norm("مُدَد", "ur"), norm("مدد", "ur"))
+        for code in language_catalog.language_codes():
+            for row in language_course.phrases_for(code):
+                self.assertTrue(norm(row["target"], code), (code, row["id"]))
 
 
 class LanguageControlRouteTests(FollowupCase):
@@ -334,6 +551,42 @@ class LanguageControlRouteTests(FollowupCase):
         self.assertEqual(status, 400, err)
         status, err = _post(self.app, "/api/language/start", {"mode": "daily", "extra": 1})
         self.assertEqual(status, 400, err)
+        status, err = _get(self.app, "/api/language?lang=zz")
+        self.assertEqual(status, 400, err)
+        status, err = _post(self.app, "/api/language/start", {"mode": "daily", "language": "zz"})
+        self.assertEqual(status, 400, err)
+        status, err = _post(self.app, "/api/language/start", {"mode": "daily", "language": 5})
+        self.assertEqual(status, 400, err)
+        other_codes = [code for code in language_catalog.language_codes() if code != "es"]
+        if other_codes:
+            other = other_codes[0]
+            status, other_overview = _get(self.app, "/api/language?lang=" + other)
+            self.assertEqual(status, 200, other_overview)
+            self.assertEqual(other_overview["course"]["target_language"], other)
+            self.assertEqual(other_overview["mastery"]["total"], len(language_course.phrases_for(other)))
+            status, other_lesson = _post(
+                self.app, "/api/language/start", {"mode": "daily", "language": other}
+            )
+            self.assertEqual(status, 200, other_lesson)
+            self.assertEqual(other_lesson["target_language"], other)
+            other_step = other_lesson["steps"][0]
+            status, other_result = _post(
+                self.app,
+                "/api/language/answer",
+                {
+                    "lesson_id": other_lesson["lesson_id"],
+                    "step_index": 0,
+                    "response": other_step["answer"],
+                },
+            )
+            self.assertEqual(status, 200, other_result)
+            self.assertTrue(other_result["correct"])
+            self.assertEqual(other_result["language"], other)
+            status, other_after = _get(self.app, "/api/language?lang=" + other)
+            self.assertEqual(other_after["mastery"]["touched"], 1)
+            status, es_after = _get(self.app, "/api/language?lang=es")
+            self.assertEqual(es_after["mastery"]["touched"], 1)
+            self.assertEqual(es_after["progress"]["xp"], other_after["progress"]["xp"])
         status, err = _post(
             self.app,
             "/api/language/answer",
@@ -379,6 +632,7 @@ class LanguageUiTests(unittest.TestCase):
             "language-mastery",
             "language-groups",
             "language-source-note",
+            "language-select",
         ):
             self.assertIn('id="%s"' % ident, index)
         for marker in (
@@ -389,6 +643,10 @@ class LanguageUiTests(unittest.TestCase):
             "loadLanguage",
             "bindLanguage",
             "offgridTr",
+            "renderLanguageSelector",
+            'setAttribute("dir"',
+            'setAttribute("lang"',
+            "/api/language?lang=",
         ):
             self.assertIn(marker, script)
         for forbidden in (
@@ -411,6 +669,8 @@ class LanguageUiTests(unittest.TestCase):
         self.assertIn(".language-panel", css)
         self.assertIn(".language-lesson", css)
         self.assertIn(".language-options", css)
+        self.assertIn('.language-panel [dir="rtl"] { text-align: right; unicode-bidi: isolate; }', css)
+        self.assertIn('.language-options .language-option[dir="rtl"] { text-align: right; justify-content: flex-end; }', css)
         for key, value in {
             "Language lab": "Laboratorio de idiomas",
             "Start daily lesson": "Iniciar lección diaria",
@@ -418,8 +678,12 @@ class LanguageUiTests(unittest.TestCase):
             "Listening": "Escuchar",
             "Speaking": "Hablar",
             "Writing": "Escritura",
+            "Course": "Curso",
+            "Your answer": "Su respuesta",
         }.items():
             self.assertIn('"%s": "%s"' % (key, value), catalog)
+        self.assertIn('"A voice for this language is not available or verified. Use the pronunciation guide.":', catalog)
+        self.assertIn('"La voz para este idioma no está disponible o no está verificada. Use la guía de pronunciación."', catalog)
         self.assertIn("bindLanguage();", (CONTROL / "control-init.js").read_text(encoding="utf-8"))
         control_script = (CONTROL / "control.js").read_text(encoding="utf-8")
         load_view_block = control_script.split("const loadView = async", 1)[1].split("const showView = ", 1)[0]

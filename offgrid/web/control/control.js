@@ -137,7 +137,9 @@
     lessonCancelRequested: false,
     lastLessonRequest: null,
     searchTimer: 0,
-    searchQuery: ""
+    searchQuery: "",
+    language: null,
+    languageCode: "es"
   };
 
   const byId = (id) => document.getElementById(id);

@@ -474,8 +474,10 @@
     "Topic to add to order": "Tema para añadir al orden",
     "Offline phrase drills": "Ejercicios de frases sin conexión",
     "Language lab": "Laboratorio de idiomas",
-    "Learn Spanish phrases for emergencies, medical help, travel and safety from the verified phrasebook. No account, model or network is needed.":
-      "Aprenda frases de español para emergencias, ayuda médica, viajes y seguridad con el libro de frases verificado. No se necesita cuenta, modelo ni red.",
+    "Learn practical phrases for emergencies, medical help, travel and safety in 17 languages from the offline phrasebook. No account, model or network is needed.":
+      "Aprenda frases prácticas para emergencias, ayuda médica, viajes y seguridad en 17 idiomas con el libro de frases sin conexión. No se necesita cuenta, modelo ni red.",
+    "Course": "Curso",
+    "Phrase lesson": "Lección de frases",
     "Language progress": "Progreso de idiomas",
     "Phrases mastered": "Frases dominadas",
     "Daily goal": "Meta diaria",
@@ -485,7 +487,7 @@
     "Spanish review drill": "Repaso de frases en español",
     "Spanish phrase lesson": "Lección de frases en español",
     "Play audio": "Reproducir audio",
-    "Your Spanish answer": "Su respuesta en español",
+    "Your answer": "Su respuesta",
     "Check answer": "Comprobar respuesta",
     "Show phrase": "Mostrar frase",
     "I said it": "Lo dije",
@@ -507,6 +509,9 @@
     "Phrase groups": "Grupos de frases",
     "Phrase mastery": "Dominio de frases",
     "Source: the human-written OffGrid phrasebook.": "Fuente: el libro de frases de OffGrid escrito por personas.",
+    "Source: the OffGrid phrasebook.": "Fuente: el libro de frases de OffGrid.",
+    "starter set": "conjunto inicial",
+    "not reviewed by a native speaker": "no revisado por un hablante nativo",
     "phrases": "frases",
     "reviewed": "revisado",
     "mesh text": "texto de malla",
@@ -525,12 +530,14 @@
     "Audio stopped.": "Audio detenido.",
     "Playing with local speech. A Spanish voice is not verified on phone hardware.":
       "Reproduciendo con voz local. La voz en español no está verificada en hardware de teléfono.",
+    "A voice for this language is not available or verified. Use the pronunciation guide.":
+      "La voz para este idioma no está disponible o no está verificada. Use la guía de pronunciación.",
     "Local speech is not available. Use the pronunciation guide.":
       "La voz local no está disponible. Use la guía de pronunciación.",
-    "Write the Spanish phrase first.": "Escriba primero la frase en español.",
+    "Write the phrase first.": "Escriba primero la frase.",
     "Language drills refreshed.": "Ejercicios de idiomas actualizados.",
-    "Listening drills use the local voice or the written pronunciation guide. Spanish voice and speech recognition are not verified on phone hardware.":
-      "Los ejercicios de escucha usan la voz local o la guía de pronunciación escrita. La voz en español y el reconocimiento de voz no están verificados en hardware de teléfono.",
+    "Listening drills use the local voice or the written pronunciation guide. Voice playback, speech recognition and model translation are unverified roadmap items.":
+      "Los ejercicios de escucha usan la voz local o la guía de pronunciación escrita. La reproducción de voz, el reconocimiento de voz y la traducción con modelo son elementos de hoja de ruta no verificados.",
     "Reading and writing drills work offline and were checked in a real Android phone browser. Listening uses the local voice or the written pronunciation guide. Speaking is a self-check. A Spanish voice and speech recognition are not verified on phone hardware.":
       "Los ejercicios de lectura y escritura funcionan sin conexión y se comprobaron en un navegador de teléfono Android real. La escucha usa la voz local o la guía de pronunciación escrita. El habla es una autoevaluación. La voz en español y el reconocimiento de voz no están verificados en hardware de teléfono.",
     "Emergency help": "Ayuda de emergencia",

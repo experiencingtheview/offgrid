@@ -2373,7 +2373,8 @@ class ControlCenterApp:
             if route == "/api/learning":
                 return 200, self._learning_payload()
             if route == "/api/language":
-                return 200, self.language.overview()
+                params = _single_query_params(query)
+                return 200, self.language.overview(params.get("lang", "") or None)
             if route == "/api/learning/progress":
                 progress = self._learning_progress()
                 return 200, {"ok": True, "progress": progress, **progress}
@@ -4492,7 +4493,7 @@ class ControlCenterApp:
 
     # -- language lab ---------------------------------------------------
     def _post_language_start(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-        allowed = {"mode", "group", "limit"}
+        allowed = {"mode", "group", "limit", "language"}
         unknown = sorted(set(body) - allowed)
         if unknown:
             raise RequestError("unknown language lesson field: " + ", ".join(unknown))
@@ -4509,10 +4510,16 @@ class ControlCenterApp:
         limit = body.get("limit")
         if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int)):
             raise RequestError("limit must be a whole number between 1 and 8")
+        language = body.get("language", "")
+        if language is None:
+            language = ""
+        if not isinstance(language, str):
+            raise RequestError("language must be text")
         session = self.language.start_lesson(
             mode=mode.strip().lower() or "daily",
             group=group.strip(),
             limit=limit,
+            language=language.strip().lower() or None,
         )
         if isinstance(session, dict):
             return 200, {"ok": True, **copy.deepcopy(session)}

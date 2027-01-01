@@ -1,15 +1,20 @@
-"""Offline Spanish phrase drills tied to the verified phrasebook.
+"""Offline phrase drills tied to the verified phrasebook.
 
-The language lab uses the same 33 human-written English/Spanish phrase pairs
-and pronunciation guides as :mod:`offgrid.phrasebook`.  It adds short daily
-lessons, reading, writing, listening-style and speaking-style drills, spaced
-repetition and phrase mastery on top of the existing Learning Center store.
+The language lab uses the same human-written English/Spanish phrase pairs and
+pronunciation guides as :mod:`offgrid.phrasebook`, plus checked starter
+translations for other languages from :mod:`offgrid.language_catalog`.  It
+adds short daily lessons, reading, writing, listening-style and speaking-style
+drills, spaced repetition and phrase mastery on top of the existing Learning
+Center store.
 
-No model, network, account, telemetry or browser storage is used.  Listening
-drills play the phrase with the local voice helper when one is installed and
-otherwise fall back to the written pronunciation guide.  Speaking drills are
-self-checks.  A Spanish voice and speech recognition are not verified on
-phone hardware, and the payload says so.
+All languages share one XP, streak and review model under ``state["language"]``
+in ``learning.json``; each course keeps its own records, daily goal and active
+lesson.  No model, network, account, telemetry or browser storage is used.
+Listening drills play the phrase with the local voice helper when one is
+installed and otherwise fall back to the written pronunciation guide.
+Speaking drills are self-checks.  Voice playback, speech recognition and
+model translation are unverified roadmap items per language, and the payload
+says so.
 """
 
 from __future__ import annotations
@@ -18,12 +23,13 @@ import copy
 import math
 import re
 import time
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from . import phrasebook
+from . import language_catalog, phrasebook
 from .learning_game import (
     LEVEL_XP,
     LearningError,
@@ -38,8 +44,10 @@ from .learning_game import (
 )
 
 COURSE_VERSION = 1
+STATE_VERSION = 2
 COURSE_ID = "es-phrasebook"
 SOURCE_LANGUAGE = "en"
+DEFAULT_LANGUAGE = "es"
 TARGET_LANGUAGE = "es"
 MESH_MAX_BYTES = 200
 DAILY_GOAL = 1
@@ -137,50 +145,135 @@ def _iso_at(timestamp: float) -> str:
     return datetime.fromtimestamp(float(timestamp), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _norm_text(value: Any) -> str:
-    """Fold case, accents and punctuation for a friendly answer check."""
-    folded = phrasebook._fold(value)
-    folded = re.sub(r"[^a-z0-9\s]", " ", folded)
-    return re.sub(r"\s+", " ", folded).strip()
+def _norm_text(value: Any, language: str = DEFAULT_LANGUAGE) -> str:
+    """Fold case, accents and punctuation for a friendly answer check.
+
+    Latin and Cyrillic text loses accents and punctuation.  Arabic and Urdu
+    lose diacritics and tatweel.  Han, kana and Hangul drop spaces.  Indic
+    scripts keep their combining vowel signs.
+    """
+    code = str(language or DEFAULT_LANGUAGE).strip().lower()
+    raw = str(value if value is not None else "")
+    if code in ("ar", "ur"):
+        decomposed = unicodedata.normalize("NFKD", raw)
+        decomposed = "".join(
+            ch for ch in decomposed if not unicodedata.combining(ch) and ch != "\u0640"
+        )
+        kept = "".join(
+            ch if (ch.isalnum() or ch.isspace()) else " " for ch in decomposed.casefold()
+        )
+        return re.sub(r"\s+", " ", kept).strip()
+    if code in ("zh", "ja", "ko"):
+        text = unicodedata.normalize("NFKC", raw).casefold()
+        return "".join(ch for ch in text if ch.isalnum())
+    if code in ("hi", "bn"):
+        text = unicodedata.normalize("NFC", raw).casefold()
+        kept = "".join(
+            ch
+            if (
+                ch.isalnum()
+                or ch.isspace()
+                or unicodedata.category(ch).startswith("M")
+            )
+            else " "
+            for ch in text
+        )
+        return re.sub(r"\s+", " ", kept).strip()
+    text = unicodedata.normalize("NFKD", raw).casefold()
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    for source, target in (("đ", "d"), ("ł", "l"), ("ё", "е")):
+        text = text.replace(source, target)
+    kept = "".join(ch if (ch.isalnum() or ch.isspace()) else " " for ch in text)
+    return re.sub(r"\s+", " ", kept).strip()
 
 
-def _build_phrases() -> List[Dict[str, Any]]:
+def require_language(code: Any) -> Dict[str, Any]:
+    """Return the language entry for *code* or raise a LearningError."""
+    info = language_catalog.language_info(code)
+    if info is None:
+        known = ", ".join(language_catalog.language_codes())
+        raise LearningError("unknown language; choose one of: " + known)
+    return info
+
+
+def _language_name(code: str) -> str:
+    info = language_catalog.language_info(code)
+    return str(info["name"]) if info else "Spanish"
+
+
+_PHRASE_CACHE: Dict[str, List[Dict[str, Any]]] = {}
+_PHRASE_ID_CACHE: Dict[str, Dict[str, Dict[str, Any]]] = {}
+_UNIT_CACHE: Dict[str, List[Dict[str, Any]]] = {}
+
+
+def _build_phrases(code: str) -> List[Dict[str, Any]]:
+    info = require_language(code)
     rows: List[Dict[str, Any]] = []
     for group in GROUPS:
         for item in phrasebook.PHRASES:
             if item["category"] not in group["categories"]:
                 continue
-            stored = phrasebook.get_phrase(item["id"])
-            encoded = stored["es"].encode("utf-8")
-            rows.append(
-                {
-                    "id": stored["id"],
-                    "phrase_id": stored["id"],
-                    "en": stored["en"],
-                    "es": stored["es"],
-                    "say": stored["say"],
-                    "note": stored["note"],
-                    "category": stored["category"],
-                    "group": group["id"],
-                    "group_label": group["label"],
-                    "group_label_es": group["label_es"],
-                    "mesh_bytes": len(encoded),
-                    "mesh_limit_bytes": MESH_MAX_BYTES,
-                    "mesh_fits": len(encoded) <= MESH_MAX_BYTES,
+            if code == "es":
+                target = {
+                    "text": item["es"],
+                    "say": item["say"],
+                    "note": item["note"],
                 }
-            )
+            else:
+                target = language_catalog.phrase_entry(code, item["id"])
+                if target is None:
+                    continue
+            encoded = target["text"].encode("utf-8")
+            row: Dict[str, Any] = {
+                "id": item["id"],
+                "phrase_id": item["id"],
+                "language": code,
+                "en": item["en"],
+                "target": target["text"],
+                "say": target["say"],
+                "note": target["note"],
+                "category": item["category"],
+                "group": group["id"],
+                "group_label": group["label"],
+                "group_label_es": group["label_es"],
+                "mesh_bytes": len(encoded),
+                "mesh_limit_bytes": MESH_MAX_BYTES,
+                "mesh_fits": len(encoded) <= MESH_MAX_BYTES,
+            }
+            if code == "es":
+                row["es"] = target["text"]
+            rows.append(row)
     return rows
 
 
-ALL_PHRASES: List[Dict[str, Any]] = _build_phrases()
-PHRASE_BY_ID: Dict[str, Dict[str, Any]] = {item["id"]: item for item in ALL_PHRASES}
+def phrases_for(code: Any = DEFAULT_LANGUAGE) -> List[Dict[str, Any]]:
+    """Return phrase rows for a language code."""
+    info = require_language(code)
+    key = str(info["code"])
+    if key not in _PHRASE_CACHE:
+        _PHRASE_CACHE[key] = _build_phrases(key)
+        _PHRASE_ID_CACHE[key] = {row["id"]: row for row in _PHRASE_CACHE[key]}
+    return _PHRASE_CACHE[key]
+
+
+def phrase_by_id(code: Any = DEFAULT_LANGUAGE) -> Dict[str, Dict[str, Any]]:
+    """Return phrase rows keyed by phrase id for a language code."""
+    phrases_for(code)
+    return _PHRASE_ID_CACHE[str(require_language(code)["code"])]
+
+
+ALL_PHRASES: List[Dict[str, Any]] = phrases_for("es")
+PHRASE_BY_ID: Dict[str, Dict[str, Any]] = phrase_by_id("es")
 PHRASE_ORDER: Dict[str, int] = {item["id"]: index for index, item in enumerate(ALL_PHRASES)}
 
 
-def _build_units() -> List[Dict[str, Any]]:
+def _units_for(code: str) -> List[Dict[str, Any]]:
+    if code in _UNIT_CACHE:
+        return _UNIT_CACHE[code]
+    rows = phrases_for(code)
     units: List[Dict[str, Any]] = []
     for group in GROUPS:
-        ids = [item["id"] for item in ALL_PHRASES if item["group"] == group["id"]]
+        ids = [item["id"] for item in rows if item["group"] == group["id"]]
         lessons: List[Dict[str, Any]] = []
         for start in range(0, len(ids), LESSON_PHRASE_SIZE):
             chunk = ids[start : start + LESSON_PHRASE_SIZE]
@@ -202,12 +295,14 @@ def _build_units() -> List[Dict[str, Any]]:
                 "lessons": lessons,
             }
         )
+    _UNIT_CACHE[code] = units
     return units
 
 
-def _mesh_summary() -> Dict[str, Any]:
-    too_big = [item["id"] for item in ALL_PHRASES if not item["mesh_fits"]]
-    largest = max((item["mesh_bytes"] for item in ALL_PHRASES), default=0)
+def _mesh_summary(code: str = DEFAULT_LANGUAGE) -> Dict[str, Any]:
+    rows = phrases_for(code)
+    too_big = [item["id"] for item in rows if not item["mesh_fits"]]
+    largest = max((item["mesh_bytes"] for item in rows), default=0)
     return {
         "max_bytes": MESH_MAX_BYTES,
         "largest_phrase_bytes": largest,
@@ -220,20 +315,60 @@ def _mesh_summary() -> Dict[str, Any]:
     }
 
 
-def honesty_payload() -> Dict[str, Any]:
+def honesty_payload(language: Any = DEFAULT_LANGUAGE) -> Dict[str, Any]:
+    info = require_language(language)
+    code = str(info["code"])
+    name = str(info["name"])
+    is_spanish = code == "es"
+    total = len(phrasebook.PHRASES)
+    covered = len(phrases_for(code))
+    if is_spanish:
+        phone_note = (
+            "Reading and writing drills work offline and were checked in a real Android phone "
+            "browser. Listening uses the local voice or the written pronunciation guide. "
+            "Speaking is a self-check. A Spanish voice and speech recognition are not verified "
+            "on phone hardware."
+        )
+        source_note = (
+            "Phrases and pronunciation guides come from the human-written OffGrid phrasebook "
+            "(reviewed %s), not from a model." % phrasebook.REVIEWED_AT
+        )
+        listening_note = (
+            "Listening drills play the phrase with the local voice helper when one is "
+            "installed. Without a voice, the phrasebook pronunciation guide is the offline "
+            "fallback. A Spanish voice is not verified on phone hardware yet."
+        )
+    else:
+        phone_note = (
+            "Reading and writing drills work offline. This %s starter set covers %d of %d "
+            "phrasebook phrases and was not reviewed by a native speaker or tested on a phone. "
+            "Listening uses the local voice or the written pronunciation guide. Speaking is a "
+            "self-check. A %s voice, speech recognition and model translation are unverified "
+            "roadmap items."
+            % (name, covered, total, name)
+        )
+        source_note = (
+            "Phrases come from the OffGrid phrasebook. %s starter translations were checked "
+            "against dictionaries; a native speaker has not reviewed them." % name
+        )
+        listening_note = (
+            "Listening drills use the local voice helper when one is installed, or the written "
+            "pronunciation guide. A %s voice is not installed or verified on phone hardware yet."
+            % name
+        )
     return {
         "offline": True,
+        "language": code,
+        "language_name": name,
+        "content_status": str(info.get("content_status") or ""),
+        "review_note": str(info.get("review_note") or ""),
         "drills": {
-            "reading": {"status": "offline", "verified_on_phone": True},
-            "writing": {"status": "offline", "verified_on_phone": True},
+            "reading": {"status": "offline", "verified_on_phone": is_spanish},
+            "writing": {"status": "offline", "verified_on_phone": is_spanish},
             "listening": {
                 "status": "local-voice-or-pronunciation-guide",
                 "verified_on_phone": False,
-                "note": (
-                    "Listening drills play the phrase with the local voice helper when one is "
-                    "installed. Without a voice, the phrasebook pronunciation guide is the offline "
-                    "fallback. A Spanish voice is not verified on phone hardware yet."
-                ),
+                "note": listening_note,
             },
             "speaking": {
                 "status": "self-check",
@@ -246,16 +381,23 @@ def honesty_payload() -> Dict[str, Any]:
                 ),
             },
         },
-        "phone_note": (
-            "Reading and writing drills work offline and were checked in a real Android phone "
-            "browser. Listening uses the local voice or the written pronunciation guide. "
-            "Speaking is a self-check. A Spanish voice and speech recognition are not verified "
-            "on phone hardware."
-        ),
-        "source_note": (
-            "Phrases and pronunciation guides come from the human-written OffGrid phrasebook "
-            "(reviewed %s), not from a model." % phrasebook.REVIEWED_AT
-        ),
+        "voice_playback": {
+            "status": "unverified-roadmap",
+            "verified_on_phone": False,
+            "note": "A local %s voice is not installed or verified on phone hardware." % name,
+        },
+        "speech_recognition": {
+            "status": "unverified-roadmap",
+            "verified_on_phone": False,
+            "note": "%s speech recognition is not verified on phone hardware." % name,
+        },
+        "model_translation": {
+            "status": "unverified-roadmap",
+            "verified_on_phone": False,
+            "note": "Model translation for %s is a roadmap item and is not verified on phone hardware." % name,
+        },
+        "phone_note": phone_note,
+        "source_note": source_note,
     }
 
 
@@ -274,10 +416,10 @@ def _new_record() -> Dict[str, Any]:
     }
 
 
-def _empty_state() -> Dict[str, Any]:
+def _empty_course(code: str = DEFAULT_LANGUAGE) -> Dict[str, Any]:
     return {
         "version": COURSE_VERSION,
-        "target": TARGET_LANGUAGE,
+        "target": code,
         "records": {},
         "skills": {
             skill: {"attempts": 0, "correct": 0, "wrong": 0} for skill in SKILLS
@@ -288,12 +430,17 @@ def _empty_state() -> Dict[str, Any]:
     }
 
 
-def _clean_step(raw: Any, index: int) -> Optional[Dict[str, Any]]:
+def _empty_state() -> Dict[str, Any]:
+    return {"version": STATE_VERSION, "selected": DEFAULT_LANGUAGE, "courses": {}}
+
+
+def _clean_step(raw: Any, index: int, code: str = DEFAULT_LANGUAGE) -> Optional[Dict[str, Any]]:
     if not isinstance(raw, Mapping):
         return None
+    by_id = phrase_by_id(code)
     phrase_id = str(raw.get("phrase_id") or "")
     skill = str(raw.get("skill") or "")
-    if phrase_id not in PHRASE_BY_ID or skill not in SKILLS:
+    if phrase_id not in by_id or skill not in SKILLS:
         return None
     raw_options = raw.get("options")
     options = (
@@ -325,21 +472,22 @@ def _clean_step(raw: Any, index: int) -> Optional[Dict[str, Any]]:
     }
 
 
-def _clean_lesson(raw: Any) -> Optional[Dict[str, Any]]:
+def _clean_lesson(raw: Any, code: str = DEFAULT_LANGUAGE) -> Optional[Dict[str, Any]]:
     if not isinstance(raw, Mapping):
         return None
     raw_steps = raw.get("steps")
     if not isinstance(raw_steps, list) or not raw_steps:
         return None
+    by_id = phrase_by_id(code)
     steps: List[Dict[str, Any]] = []
     for index, item in enumerate(raw_steps[:MAX_LESSON_STEPS]):
-        step = _clean_step(item, index)
+        step = _clean_step(item, index, code)
         if step is None:
             return None
         steps.append(step)
     raw_ids = raw.get("phrase_ids")
     phrase_ids = (
-        [str(item)[:80] for item in raw_ids if isinstance(item, str) and item in PHRASE_BY_ID][
+        [str(item)[:80] for item in raw_ids if isinstance(item, str) and item in by_id][
             :MAX_LESSON_STEPS
         ]
         if isinstance(raw_ids, list)
@@ -350,23 +498,23 @@ def _clean_lesson(raw: Any) -> Optional[Dict[str, Any]]:
         "kind": "language",
         "mode": _clean_stamp(raw.get("mode"), 20) or "daily",
         "group": _clean_stamp(raw.get("group"), 40),
-        "title": _clean_stamp(raw.get("title"), 160) or "Spanish phrase lesson",
+        "title": _clean_stamp(raw.get("title"), 160) or "%s phrase lesson" % _language_name(code),
         "subtitle": _clean_stamp(raw.get("subtitle"), 300),
-        "target_language": TARGET_LANGUAGE,
+        "target_language": code,
         "source_language": SOURCE_LANGUAGE,
         "phrase_ids": phrase_ids,
         "steps": steps,
         "total": len(steps),
         "xp_reward": _clean_int(raw.get("xp_reward"), 0, 0, 500),
         "created_at": _clean_stamp(raw.get("created_at"), 40),
-        "phrasebook_reviewed_at": phrasebook.REVIEWED_AT,
+        "phrasebook_reviewed_at": phrasebook.REVIEWED_AT if code == "es" else "",
     }
 
 
-def _clean_active_lesson(raw: Any) -> Optional[Dict[str, Any]]:
+def _clean_active_lesson(raw: Any, code: str = DEFAULT_LANGUAGE) -> Optional[Dict[str, Any]]:
     if not isinstance(raw, Mapping):
         return None
-    lesson = _clean_lesson(raw.get("lesson"))
+    lesson = _clean_lesson(raw.get("lesson"), code)
     lesson_id = _clean_stamp(raw.get("lesson_id"), 64)
     if lesson is None or not lesson_id:
         return None
@@ -400,16 +548,14 @@ def _clean_active_lesson(raw: Any) -> Optional[Dict[str, Any]]:
     }
 
 
-def normalize_language_state(
-    raw: Any, clock: Optional[Callable[[], float]] = None
-) -> Dict[str, Any]:
-    """Return a bounded, clean copy of saved language progress."""
-    base = _empty_state()
+def _normalize_course(raw: Any, code: str) -> Dict[str, Any]:
+    base = _empty_course(code)
     if not isinstance(raw, Mapping):
         return base
+    by_id = phrase_by_id(code)
     raw_records = raw.get("records")
     if isinstance(raw_records, Mapping):
-        for phrase_id in PHRASE_BY_ID:
+        for phrase_id in by_id:
             record = raw_records.get(phrase_id)
             if not isinstance(record, Mapping):
                 continue
@@ -455,7 +601,7 @@ def normalize_language_state(
                 continue
             raw_ids = item.get("phrase_ids")
             ids = (
-                [str(value)[:80] for value in raw_ids if isinstance(value, str) and value in PHRASE_BY_ID][
+                [str(value)[:80] for value in raw_ids if isinstance(value, str) and value in by_id][
                     :MAX_LESSON_STEPS
                 ]
                 if isinstance(raw_ids, list)
@@ -482,9 +628,39 @@ def normalize_language_state(
             "lessons_completed": _clean_int(raw_daily.get("lessons_completed"), 0, 0, 100000),
             "target": _clean_int(raw_daily.get("target"), DAILY_GOAL, 1, 20),
         }
-    base["active_lesson"] = _clean_active_lesson(raw.get("active_lesson"))
+    base["active_lesson"] = _clean_active_lesson(raw.get("active_lesson"), code)
     base["version"] = COURSE_VERSION
-    base["target"] = TARGET_LANGUAGE
+    base["target"] = code
+    return base
+
+
+def normalize_language_state(
+    raw: Any, clock: Optional[Callable[[], float]] = None
+) -> Dict[str, Any]:
+    """Return a bounded, clean copy of saved language progress.
+
+    Older single-course Spanish state (records, skills, history, active_lesson,
+    daily and target at the top level) is migrated into ``courses["es"]``.
+    Unknown language codes are dropped.
+    """
+    base = _empty_state()
+    if not isinstance(raw, Mapping):
+        return base
+    legacy_keys = ("records", "skills", "history", "active_lesson", "daily", "target")
+    has_courses = isinstance(raw.get("courses"), Mapping)
+    if not has_courses and any(key in raw for key in legacy_keys):
+        raw_courses: Mapping[str, Any] = {"es": raw}
+        selected = "es"
+    else:
+        raw_courses = raw.get("courses") if has_courses else {}
+        selected = str(raw.get("selected") or DEFAULT_LANGUAGE).strip().lower()
+    if selected not in language_catalog.language_codes():
+        selected = DEFAULT_LANGUAGE
+    for info in language_catalog.LANGUAGES:
+        code = str(info["code"])
+        if code in raw_courses and isinstance(raw_courses.get(code), Mapping):
+            base["courses"][code] = _normalize_course(raw_courses[code], code)
+    base["selected"] = selected
     return base
 
 
@@ -523,11 +699,13 @@ def _build_step(
     skill: str,
     index: int,
     pool: Sequence[Dict[str, Any]],
+    code: str = DEFAULT_LANGUAGE,
 ) -> Dict[str, Any]:
+    name = _language_name(code)
     english = str(phrase["en"] or "")
     english_end = "" if english.endswith((".", "?", "!", "…")) else "."
     explanation = "%s = %s%s Pronunciation: %s." % (
-        phrase["es"],
+        phrase["target"],
         english,
         english_end,
         phrase["say"],
@@ -542,7 +720,7 @@ def _build_step(
         "group": phrase["group"],
         "prompt": "",
         "source_text": phrase["en"],
-        "target_text": phrase["es"],
+        "target_text": phrase["target"],
         "audio_text": "",
         "say": phrase["say"],
         "options": [],
@@ -556,34 +734,34 @@ def _build_step(
     }
     seed = PHRASE_ORDER.get(phrase["id"], 0) * 7 + index
     if skill == "reading":
-        step["prompt"] = "Choose the English meaning of the Spanish phrase."
+        step["prompt"] = "Choose the English meaning of the %s phrase." % name
         others = _distractors(phrase, pool, "en", 3)
         step["options"] = _rotate([item["en"] for item in [phrase] + others], seed)
         step["answer"] = phrase["en"]
-        step["hint"] = "Read the Spanish words and pick the closest English meaning."
+        step["hint"] = "Read the %s words and pick the closest English meaning." % name
     elif skill == "listening":
-        step["prompt"] = "Listen and choose the Spanish phrase you heard."
-        step["audio_text"] = phrase["es"]
-        step["target_text"] = phrase["es"]
-        others = _distractors(phrase, pool, "es", 3)
-        step["options"] = _rotate([item["es"] for item in [phrase] + others], seed)
-        step["answer"] = phrase["es"]
+        step["prompt"] = "Listen and choose the %s phrase you heard." % name
+        step["audio_text"] = phrase["target"]
+        step["target_text"] = phrase["target"]
+        others = _distractors(phrase, pool, "target", 3)
+        step["options"] = _rotate([item["target"] for item in [phrase] + others], seed)
+        step["answer"] = phrase["target"]
         step["hint"] = "No audio? Read the pronunciation guide: %s" % phrase["say"]
     elif skill == "writing":
-        step["prompt"] = "Write this in Spanish."
+        step["prompt"] = "Write this in %s." % name
         step["source_text"] = phrase["en"]
-        step["target_text"] = phrase["es"]
-        step["answer"] = phrase["es"]
+        step["target_text"] = phrase["target"]
+        step["answer"] = phrase["target"]
         step["hint"] = (
-            "Type the Spanish phrase. Accents and punctuation are accepted gently. "
+            "Type the %s phrase. Accents and punctuation are accepted gently. "
             "It fits in one mesh text (%d/%d UTF-8 bytes)."
-            % (phrase["mesh_bytes"], MESH_MAX_BYTES)
+            % (name, phrase["mesh_bytes"], MESH_MAX_BYTES)
         )
     else:
-        step["prompt"] = "Say this aloud in Spanish. Then check yourself."
+        step["prompt"] = "Say this aloud in %s. Then check yourself." % name
         step["source_text"] = phrase["en"]
-        step["target_text"] = phrase["es"]
-        step["answer"] = phrase["es"]
+        step["target_text"] = phrase["target"]
+        step["answer"] = phrase["target"]
         step["self_check"] = True
         step["hint"] = "Say the whole phrase aloud, then press Show phrase to compare."
         step["explanation"] += " Speaking is a self-check; speech recognition is not available offline."
@@ -591,7 +769,7 @@ def _build_step(
 
 
 class LanguageCourse:
-    """Daily Spanish phrase drills, spaced repetition and local mastery."""
+    """Daily phrase drills, spaced repetition and local mastery for many languages."""
 
     def __init__(
         self,
@@ -614,11 +792,33 @@ class LanguageCourse:
         state["language"] = language
         self.store.save(state)
 
+    @staticmethod
+    def _existing_course(language: Mapping[str, Any], code: str) -> Optional[Dict[str, Any]]:
+        courses = language.get("courses")
+        if not isinstance(courses, Mapping):
+            return None
+        course = courses.get(code)
+        return course if isinstance(course, dict) else None
+
+    @staticmethod
+    def _ensure_course(language: Dict[str, Any], code: str) -> Dict[str, Any]:
+        courses = language.get("courses")
+        if not isinstance(courses, dict):
+            courses = {}
+            language["courses"] = courses
+        course = courses.get(code)
+        if not isinstance(course, dict):
+            course = _empty_course(code)
+            courses[code] = course
+        return course
+
     # -- read models -----------------------------------------------------
-    def _rows(self, language: Mapping[str, Any], now: float) -> List[Dict[str, Any]]:
-        records = language.get("records") or {}
+    def _rows(
+        self, course: Mapping[str, Any], code: str, now: float
+    ) -> List[Dict[str, Any]]:
+        records = course.get("records") or {}
         rows: List[Dict[str, Any]] = []
-        for order, phrase in enumerate(ALL_PHRASES):
+        for order, phrase in enumerate(phrases_for(code)):
             record = records.get(phrase["id"]) if isinstance(records, Mapping) else None
             record = record if isinstance(record, Mapping) else {}
             mastery = _clean_float(record.get("mastery"), 0.0, 1.0)
@@ -688,14 +888,16 @@ class LanguageCourse:
         self,
         state: Mapping[str, Any],
         language: Mapping[str, Any],
+        course: Mapping[str, Any],
+        code: str,
         now: float,
     ) -> Dict[str, Any]:
         progress = state.get("progress") if isinstance(state.get("progress"), Mapping) else {}
-        rows = self._rows(language, now)
+        rows = self._rows(course, code, now)
         xp = _clean_int(progress.get("xp"), 0, 0, 10_000_000)
         level = _level_for_xp(xp)
         today = _today(self.clock)
-        daily_raw = language.get("daily") or {}
+        daily_raw = course.get("daily") or {}
         daily_done = (
             _clean_int(daily_raw.get("lessons_completed"), 0, 0, 1000)
             if str(daily_raw.get("date") or "") == today
@@ -703,6 +905,7 @@ class LanguageCourse:
         )
         target = _clean_int(daily_raw.get("target"), DAILY_GOAL, 1, 20)
         return {
+            "language": code,
             "xp": xp,
             "level": level,
             "level_title": _level_title(level),
@@ -723,21 +926,56 @@ class LanguageCourse:
                 "target": target,
                 "done_today": daily_done >= target,
             },
-            "language_lessons": len(language.get("history") or []),
+            "language_lessons": len(course.get("history") or []),
         }
 
-    def overview(self) -> Dict[str, Any]:
-        state, language = self._load()
+    def _languages_payload(
+        self, language: Mapping[str, Any], now: float
+    ) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        total_book = len(phrasebook.PHRASES)
+        for info in language_catalog.LANGUAGES:
+            code = str(info["code"])
+            course = self._existing_course(language, code) or _empty_course(code)
+            rows = self._rows(course, code, now)
+            count = len(rows)
+            out.append(
+                {
+                    "code": code,
+                    "name": str(info["name"]),
+                    "native_name": str(info["native_name"]),
+                    "direction": str(info.get("direction") or "ltr"),
+                    "phrase_count": count,
+                    "phrasebook_total": total_book,
+                    "missing": max(0, total_book - count),
+                    "coverage_percent": round(100.0 * count / total_book, 1) if total_book else 0.0,
+                    "mastered": sum(1 for row in rows if row["status"] == "mastered"),
+                    "due": sum(1 for row in rows if row["due"]),
+                    "content_status": str(info.get("content_status") or ""),
+                    "review_note": str(info.get("review_note") or ""),
+                }
+            )
+        return out
+
+    def overview(self, language: Any = None) -> Dict[str, Any]:
+        state, lang_state = self._load()
+        requested = str(language or "").strip().lower()
+        code = requested or str(lang_state.get("selected") or DEFAULT_LANGUAGE)
+        info = require_language(code)
+        code = str(info["code"])
+        name = str(info["name"])
         now = float(self.clock())
-        rows = self._rows(language, now)
+        course = self._existing_course(lang_state, code) or _empty_course(code)
+        rows = self._rows(course, code, now)
         groups = self._group_summaries(rows)
-        progress = self._progress_summary(state, language, now)
+        progress = self._progress_summary(state, lang_state, course, code, now)
         total = len(rows)
+        book_total = len(phrasebook.PHRASES)
         mastered = sum(1 for row in rows if row["status"] == "mastered")
         due = sum(1 for row in rows if row["due"])
         learning = sum(1 for row in rows if row["status"] == "learning")
         new = sum(1 for row in rows if row["status"] == "new")
-        units = _build_units()
+        units = _units_for(code)
         unit_rows = {row["id"]: row for row in rows}
         for unit in units:
             for lesson in unit["lessons"]:
@@ -751,7 +989,7 @@ class LanguageCourse:
                 )
                 lesson["due"] = sum(1 for row in lesson_rows if row["due"])
                 lesson["started"] = any(int(row["attempts"]) > 0 for row in lesson_rows)
-        raw_skills = language.get("skills") or {}
+        raw_skills = course.get("skills") or {}
         skills: Dict[str, Any] = {}
         for skill in SKILLS:
             row = raw_skills.get(skill) if isinstance(raw_skills, Mapping) else None
@@ -763,33 +1001,59 @@ class LanguageCourse:
                 "correct": _clean_int(row.get("correct"), 0, 0, 1000000),
                 "wrong": _clean_int(row.get("wrong"), 0, 0, 1000000),
             }
-        active = language.get("active_lesson")
+        active = course.get("active_lesson")
         active_out = None
         if isinstance(active, Mapping):
             active_out = copy.deepcopy(active)
             if isinstance(active_out.get("lesson"), Mapping):
-                active_out["lesson"]["honesty"] = honesty_payload()
-                active_out["lesson"]["mesh_text"] = _mesh_summary()
-                active_out["lesson"]["phrasebook_reviewed_at"] = phrasebook.REVIEWED_AT
+                active_out["lesson"]["honesty"] = honesty_payload(code)
+                active_out["lesson"]["mesh_text"] = _mesh_summary(code)
+                active_out["lesson"]["phrasebook_reviewed_at"] = (
+                    phrasebook.REVIEWED_AT if code == "es" else ""
+                )
         categories = phrasebook.categories("en")
+        if code == "es":
+            subtitle = (
+                "Short offline lessons from the verified emergency phrasebook: "
+                "emergency, medical, travel and safety phrases."
+            )
+        else:
+            subtitle = (
+                "Short offline %s starter lessons from the OffGrid phrasebook: "
+                "emergency, medical, travel and safety phrases (%d of %d phrases)."
+                % (name, total, book_total)
+            )
+        missing_ids = language_catalog.missing_phrase_ids(
+            code, tuple(item["id"] for item in phrasebook.PHRASES)
+        )
+        reviewed_at = phrasebook.REVIEWED_AT if code == "es" else ""
         return {
             "ok": True,
             "version": COURSE_VERSION,
+            "selected_language": code,
             "course": {
-                "id": COURSE_ID,
-                "title": "Spanish phrase drills",
-                "subtitle": (
-                    "Short offline lessons from the verified emergency phrasebook: "
-                    "emergency, medical, travel and safety phrases."
-                ),
+                "id": "%s-phrasebook" % code,
+                "title": "%s phrase drills" % name,
+                "subtitle": subtitle,
                 "source_language": SOURCE_LANGUAGE,
-                "target_language": TARGET_LANGUAGE,
+                "target_language": code,
+                "target_language_name": name,
+                "native_name": str(info["native_name"]),
+                "direction": str(info.get("direction") or "ltr"),
+                "content_status": str(info.get("content_status") or ""),
+                "review_note": str(info.get("review_note") or ""),
                 "phrasebook_version": phrasebook.PHRASEBOOK_VERSION,
-                "phrasebook_reviewed_at": phrasebook.REVIEWED_AT,
+                "phrasebook_reviewed_at": reviewed_at,
             },
+            "languages": self._languages_payload(lang_state, now),
             "phrasebook": {
                 "phrases": total,
-                "reviewed_at": phrasebook.REVIEWED_AT,
+                "total": book_total,
+                "missing": len(missing_ids),
+                "missing_ids": missing_ids,
+                "content_status": str(info.get("content_status") or ""),
+                "review_note": str(info.get("review_note") or ""),
+                "reviewed_at": reviewed_at,
                 "safety_line": phrasebook.SAFETY_LINE,
                 "categories": categories,
             },
@@ -813,23 +1077,39 @@ class LanguageCourse:
             "skills": skills,
             "records": rows,
             "active_lesson": active_out,
-            "honesty": honesty_payload(),
-            "mesh_text": _mesh_summary(),
+            "honesty": honesty_payload(code),
+            "mesh_text": _mesh_summary(code),
             "privacy": "Offline text and local progress. No account, cloud service, model or telemetry.",
         }
 
-    def active_lesson(self) -> Optional[Dict[str, Any]]:
-        _state, language = self._load()
-        active = language.get("active_lesson")
-        if not isinstance(active, Mapping):
-            return None
-        out = copy.deepcopy(dict(active))
-        lesson = out.get("lesson")
-        if isinstance(lesson, dict):
-            lesson["honesty"] = honesty_payload()
-            lesson["mesh_text"] = _mesh_summary()
-            lesson["phrasebook_reviewed_at"] = phrasebook.REVIEWED_AT
-        return out
+    def active_lesson(self, language: Any = None) -> Optional[Dict[str, Any]]:
+        _state, lang_state = self._load()
+        requested = str(language or "").strip().lower()
+        codes: List[str] = []
+        if requested:
+            codes = [require_language(requested)["code"]]
+        else:
+            selected = str(lang_state.get("selected") or DEFAULT_LANGUAGE)
+            codes = [selected] + [
+                code for code in language_catalog.language_codes() if code != selected
+            ]
+        for code in codes:
+            course = self._existing_course(lang_state, code)
+            if course is None:
+                continue
+            active = course.get("active_lesson")
+            if not isinstance(active, Mapping):
+                continue
+            out = copy.deepcopy(dict(active))
+            lesson = out.get("lesson")
+            if isinstance(lesson, dict):
+                lesson["honesty"] = honesty_payload(code)
+                lesson["mesh_text"] = _mesh_summary(code)
+                lesson["phrasebook_reviewed_at"] = (
+                    phrasebook.REVIEWED_AT if code == "es" else ""
+                )
+            return out
+        return None
 
     # -- lesson selection ------------------------------------------------
     def _select(
@@ -886,6 +1166,7 @@ class LanguageCourse:
         mode: Any = "daily",
         group: Any = "",
         limit: Any = None,
+        language: Any = None,
     ) -> Dict[str, Any]:
         mode_key = str(mode or "daily").strip().lower()
         if mode_key not in ("daily", "review", "group"):
@@ -911,26 +1192,34 @@ class LanguageCourse:
             if limit < 1 or limit > MAX_LESSON_STEPS:
                 raise LearningError("limit must be between 1 and 8")
             step_limit = limit
-        state, language = self._load()
+        state, lang_state = self._load()
+        requested = str(language or "").strip().lower()
+        code = requested or str(lang_state.get("selected") or DEFAULT_LANGUAGE)
+        info = require_language(code)
+        code = str(info["code"])
+        name = str(info["name"])
+        course = self._ensure_course(lang_state, code)
         now = float(self.clock())
-        rows = self._rows(language, now)
+        rows = self._rows(course, code, now)
         pool = rows
         if group_info is not None:
             pool = [row for row in rows if row["group"] == group_info["id"]]
         selected = self._select(pool, mode_key, step_limit)
         if not selected:
             raise LearningError("no phrases are available for this lesson")
+        by_id = phrase_by_id(code)
         steps: List[Dict[str, Any]] = []
         for index, row in enumerate(selected):
             skill = SKILL_CYCLE[index % len(SKILL_CYCLE)]
-            steps.append(_build_step(PHRASE_BY_ID[row["id"]], skill, index, pool))
+            steps.append(_build_step(by_id[row["id"]], skill, index, pool, code))
         lesson_id = "language-" + uuid.uuid4().hex[:12]
         if mode_key == "daily":
-            title = "Daily Spanish lesson"
+            title = "Daily %s lesson" % name
         elif mode_key == "review":
-            title = "Spanish review drill"
+            title = "%s review drill" % name
         else:
-            title = "%s practice" % (group_info or {}).get("label", "Spanish")
+            title = "%s practice" % (group_info or {}).get("label", name)
+        reviewed_at = phrasebook.REVIEWED_AT if code == "es" else ""
         lesson: Dict[str, Any] = {
             "lesson_id": lesson_id,
             "kind": "language",
@@ -938,10 +1227,10 @@ class LanguageCourse:
             "group": group_key if group_info is not None else "",
             "title": title,
             "subtitle": (
-                "Offline drills from the verified phrasebook (reviewed %s)."
-                % phrasebook.REVIEWED_AT
+                "Offline drills from the phrasebook%s."
+                % ((" (reviewed %s)" % phrasebook.REVIEWED_AT) if code == "es" else "")
             ),
-            "target_language": TARGET_LANGUAGE,
+            "target_language": code,
             "source_language": SOURCE_LANGUAGE,
             "phrase_ids": [row["id"] for row in selected],
             "steps": steps,
@@ -949,9 +1238,9 @@ class LanguageCourse:
             "xp_reward": sum(int(step.get("xp") or 0) for step in steps)
             + COMPLETION_BONUS_XP,
             "created_at": _now_iso(self.clock),
-            "phrasebook_reviewed_at": phrasebook.REVIEWED_AT,
-            "honesty": honesty_payload(),
-            "mesh_text": _mesh_summary(),
+            "phrasebook_reviewed_at": reviewed_at,
+            "honesty": honesty_payload(code),
+            "mesh_text": _mesh_summary(code),
         }
         active = {
             "lesson_id": lesson_id,
@@ -965,15 +1254,19 @@ class LanguageCourse:
             "xp_earned": 0,
             "wrong_attempts": 0,
         }
-        language["active_lesson"] = active
-        self._save(state, language)
+        course["active_lesson"] = active
+        lang_state["courses"][code] = course
+        lang_state["selected"] = code
+        self._save(state, lang_state)
         out = copy.deepcopy(lesson)
-        out["progress"] = self._progress_summary(state, language, now)
+        out["progress"] = self._progress_summary(state, lang_state, course, code, now)
         return out
 
     # -- grading ---------------------------------------------------------
     @staticmethod
-    def _grade_choice(step: Mapping[str, Any], response: Any) -> Tuple[bool, str]:
+    def _grade_choice(
+        step: Mapping[str, Any], response: Any, language: str = DEFAULT_LANGUAGE
+    ) -> Tuple[bool, str]:
         options = [str(item) for item in (step.get("options") or [])]
         answer = str(step.get("answer") or "")
         text = str(response or "").strip()
@@ -991,33 +1284,32 @@ class LanguageCourse:
             index = int(text) - 1
             if 0 <= index < len(options):
                 text = options[index]
-        if _norm_text(text) == _norm_text(answer):
+        if _norm_text(text, language) == _norm_text(answer, language):
             return True, ""
         return False, "Not quite. Read the prompt again and try another option."
 
     @staticmethod
-    def _grade_writing(step: Mapping[str, Any], response: Any) -> Tuple[bool, str, str]:
+    def _grade_writing(
+        step: Mapping[str, Any], response: Any, language: str = DEFAULT_LANGUAGE
+    ) -> Tuple[bool, str, str]:
         raw = str(response or "").strip()
         target = str(step.get("answer") or "")
+        name = _language_name(language)
         if not raw:
-            return False, "Write the Spanish phrase first.", ""
+            return False, "Write the %s phrase first." % name, ""
         if raw == target:
             return True, "", ""
-        if _norm_text(raw) == _norm_text(target):
-            return (
-                True,
-                "",
-                "Exact spelling: %s" % target,
-            )
-        return False, "Not quite. Check the Spanish spelling and word order.", ""
+        if _norm_text(raw, language) == _norm_text(target, language):
+            return True, "", "Exact spelling: %s" % target
+        return False, "Not quite. Check the %s spelling and word order." % name, ""
 
     @staticmethod
     def _grade_speaking(
-        step: Mapping[str, Any], response: Any
+        step: Mapping[str, Any], response: Any, language: str = DEFAULT_LANGUAGE
     ) -> Tuple[bool, str, bool]:
         text = str(response or "").strip()
-        norm = _norm_text(text)
-        target = _norm_text(step.get("answer") or "")
+        norm = _norm_text(text, language)
+        target = _norm_text(step.get("answer") or "", language)
         if not norm:
             return False, "Say the phrase aloud, then press I said it.", False
         if norm in ("yes", "said", "i said it", "done", "true", "si"):
@@ -1055,8 +1347,21 @@ class LanguageCourse:
                 % MESH_MAX_BYTES
             )
         state, language = self._load()
-        active = language.get("active_lesson")
-        if not isinstance(active, Mapping) or active.get("lesson_id") != lesson_id:
+        courses = language.get("courses") if isinstance(language.get("courses"), Mapping) else {}
+        code = ""
+        course: Optional[Dict[str, Any]] = None
+        active: Optional[Mapping[str, Any]] = None
+        for candidate in language_catalog.language_codes():
+            item = courses.get(candidate) if isinstance(courses, Mapping) else None
+            if not isinstance(item, dict):
+                continue
+            raw_active = item.get("active_lesson")
+            if isinstance(raw_active, Mapping) and raw_active.get("lesson_id") == lesson_id:
+                code = candidate
+                course = item
+                active = raw_active
+                break
+        if course is None or active is None:
             raise LearningError("this lesson is not active; start a lesson first")
         lesson = active.get("lesson") or {}
         steps = lesson.get("steps") or []
@@ -1065,16 +1370,16 @@ class LanguageCourse:
         step = steps[index]
         skill = str(step.get("skill") or "reading")
         phrase_id = str(step.get("phrase_id") or "")
-        if phrase_id not in PHRASE_BY_ID:
+        phrase = phrase_by_id(code).get(phrase_id)
+        if phrase is None:
             raise LearningError("this lesson step has no phrase")
-        phrase = PHRASE_BY_ID[phrase_id]
         answers = active.setdefault("answers", {})
         key = str(index)
         existing = answers.get(key) if isinstance(answers.get(key), Mapping) else None
         now = float(self.clock())
         stamp = _now_iso(self.clock)
         if existing and existing.get("correct"):
-            rows = {row["id"]: row for row in self._rows(language, now)}
+            rows = {row["id"]: row for row in self._rows(course, code, now)}
             return {
                 "lesson_id": lesson_id,
                 "step_index": index,
@@ -1090,18 +1395,19 @@ class LanguageCourse:
                 "completed": bool(active.get("completed")),
                 "phrase": copy.deepcopy(rows.get(phrase_id)),
                 "lesson": copy.deepcopy(lesson),
-                "progress": self._progress_summary(state, language, now),
+                "progress": self._progress_summary(state, language, course, code, now),
+                "language": code,
             }
         prior_wrong = _clean_int((existing or {}).get("wrong"), 0, 0, 1000)
         accent_note = ""
         self_reported = False
         if skill in ("reading", "listening"):
-            correct, feedback = self._grade_choice(step, response)
+            correct, feedback = self._grade_choice(step, response, code)
         elif skill == "writing":
-            correct, feedback, accent_note = self._grade_writing(step, response)
+            correct, feedback, accent_note = self._grade_writing(step, response, code)
         else:
-            correct, feedback, self_reported = self._grade_speaking(step, response)
-        records = language.setdefault("records", {})
+            correct, feedback, self_reported = self._grade_speaking(step, response, code)
+        records = course.setdefault("records", {})
         record = records.get(phrase_id)
         if not isinstance(record, dict):
             record = _new_record()
@@ -1181,8 +1487,9 @@ class LanguageCourse:
         record["skill_attempts"] = skill_attempts
         record["skill_correct"] = skill_correct
         records[phrase_id] = record
-        language["records"] = records
-        skill_row = language.setdefault("skills", {}).setdefault(
+        course["records"] = records
+        raw_skills = course.setdefault("skills", {})
+        skill_row = raw_skills.setdefault(
             skill, {"attempts": 0, "correct": 0, "wrong": 0}
         )
         skill_row["attempts"] = _clean_int(skill_row.get("attempts"), 0, 0, 1000000) + 1
@@ -1206,6 +1513,7 @@ class LanguageCourse:
             "phrase": None,
             "lesson": None,
             "progress": None,
+            "language": code,
         }
         total_steps = len(steps)
         if correct:
@@ -1240,15 +1548,15 @@ class LanguageCourse:
             ) + 1
             advance_streak(state["progress"], self.clock)
             today = _today(self.clock)
-            daily = language.get("daily")
+            daily = course.get("daily")
             if not isinstance(daily, dict) or daily.get("date") != today:
                 daily = {"date": today, "lessons_completed": 0, "target": DAILY_GOAL}
             daily["lessons_completed"] = _clean_int(
                 daily.get("lessons_completed"), 0, 0, 1000
             ) + 1
             daily["target"] = _clean_int(daily.get("target"), DAILY_GOAL, 1, 20)
-            language["daily"] = daily
-            history = language.get("history")
+            course["daily"] = daily
+            history = course.get("history")
             if not isinstance(history, list):
                 history = []
             history.append(
@@ -1256,7 +1564,7 @@ class LanguageCourse:
                     "lesson_id": lesson_id,
                     "mode": str(active.get("mode") or "daily"),
                     "group": str(active.get("group") or ""),
-                    "title": str(lesson.get("title") or "Spanish phrase lesson"),
+                    "title": str(lesson.get("title") or "%s phrase lesson" % _language_name(code)),
                     "phrase_ids": list(lesson.get("phrase_ids") or []),
                     "steps": total_steps,
                     "xp": _clean_int(active.get("xp_earned"), 0, 0, 10000),
@@ -1264,15 +1572,16 @@ class LanguageCourse:
                     "completed_at": stamp,
                 }
             )
-            language["history"] = history[-MAX_HISTORY:]
+            course["history"] = history[-MAX_HISTORY:]
             result["feedback"] = "Lesson complete. " + result["feedback"]
         result["next_step"] = self._next_step(active, total_steps)
         result["completed"] = bool(active.get("completed"))
-        rows = {row["id"]: row for row in self._rows(language, now)}
+        rows = {row["id"]: row for row in self._rows(course, code, now)}
         result["phrase"] = copy.deepcopy(rows.get(phrase_id))
         result["lesson"] = copy.deepcopy(lesson)
-        result["progress"] = self._progress_summary(state, language, now)
-        language["active_lesson"] = active
+        result["progress"] = self._progress_summary(state, language, course, code, now)
+        course["active_lesson"] = active
+        language["courses"][code] = course
         self._save(state, language)
         return result
 
@@ -1292,11 +1601,16 @@ __all__ = [
     "COURSE_VERSION",
     "DAILY_GOAL",
     "DAILY_TARGET",
+    "DEFAULT_LANGUAGE",
     "GROUPS",
     "MESH_MAX_BYTES",
     "PHRASE_BY_ID",
     "SKILLS",
+    "STATE_VERSION",
     "LanguageCourse",
     "honesty_payload",
     "normalize_language_state",
+    "phrase_by_id",
+    "phrases_for",
+    "require_language",
 ]
