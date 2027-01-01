@@ -416,7 +416,9 @@ account, cloud service, telemetry or browser storage.
   with plain language names (no flags). The chosen language is saved in
   `<workspace>/.offgrid/language-choice.json`, becomes the setup/UI language
   and the lab's default base language, and its pack is installed
-  automatically when it is not English. The pack picker then offers the
+  automatically when it is not English. The Command Center reads this saved
+  choice at load (unless a `?lang=` override is present) and follows it when
+  translated interface text exists. The pack picker then offers the
   other packs. Changing the base language inside the lab loads base-language
   prompts and phrase pairs. Only English and Spanish have translated
   interface text today: English is the source, Spanish covers 648 Command

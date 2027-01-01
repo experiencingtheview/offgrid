@@ -2924,6 +2924,32 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
       "visible controls without an accessible name (" + accessibilityIssues.length + "): " + sample.join("; ")
     );
   }
+  await evaluate(
+    cdp,
+    `(async () => {
+      const response = await fetch('/api/language-choice', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ language: 'es' }),
+      });
+      if (!response.ok) throw new Error('language choice POST failed: ' + response.status);
+      window.location.href = '/';
+      return true;
+    })()`
+  );
+  await waitFor(
+    cdp,
+    "Boolean(window.OffGridI18n && window.OffGridI18n.lang() === 'es' && document.documentElement.lang === 'es' && /Espa\u00f1ol/.test(document.body.textContent || '') && document.querySelector('.sidebar'))",
+    "Command Center to follow the setup Spanish language choice",
+    15000
+  ).catch(async (error) => {
+    const state = await evaluate(
+      cdp,
+      "({ href: location.href, lang: window.OffGridI18n ? window.OffGridI18n.lang() : '', htmlLang: document.documentElement.lang, title: document.title })"
+    ).catch(() => null);
+    throw new Error(String(error.message || error) + " state=" + JSON.stringify(state));
+  });
   if (cdp.pageErrors.length) {
     throw new Error("page errors: " + cdp.pageErrors.join(" | "));
   }

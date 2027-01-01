@@ -287,11 +287,40 @@
     });
   };
 
+  const followSetupLanguage = () => new Promise((resolve) => {
+    try {
+      const explicit = new URLSearchParams(window.location.search || "").get("lang") || "";
+      const i18n = window.OffGridI18n || {};
+      const supported = Array.isArray(i18n.supported) ? i18n.supported : [];
+      if (explicit || typeof i18n.lang !== "function" || typeof i18n.setLang !== "function" || typeof request !== "function") {
+        resolve(false);
+        return;
+      }
+      const current = String(i18n.lang() || "").toLowerCase();
+      request("/api/language-choice", { timeout: 3000 })
+        .then((data) => {
+          const chosen = String((data && data.language) || "").trim().toLowerCase();
+          if (chosen && chosen !== current && supported.indexOf(chosen) >= 0) {
+            resolve(true);
+            i18n.setLang(chosen);
+            return;
+          }
+          resolve(false);
+        })
+        .catch(() => resolve(false));
+    } catch (error) {
+      resolve(false);
+    }
+  });
+
   const start = () => {
     const initial = viewFromHash();
     if (initial) state.activeView = initial;
     bindGlobal();
-    refreshLockStatus().catch(() => {}).finally(() => loadInitial());
+    followSetupLanguage().then((reloading) => {
+      if (reloading) return;
+      refreshLockStatus().catch(() => {}).finally(() => loadInitial());
+    });
   };
 
   if (document.readyState === "loading") {

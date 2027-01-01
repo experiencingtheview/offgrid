@@ -880,61 +880,14 @@
     }
   };
 
-  let started = false;
-  const start = () => {
-    if (started) return;
-    started = true;
-    if (document.documentElement) document.documentElement.lang = current;
+  const boot = () => {
+    if (document.documentElement) document.documentElement.lang = current === "es" ? "es" : "en";
     apply(document.body);
     injectPicker();
     // Only the shell is observed.  Main panels and logs can hold user text,
     // so their dynamic text is translated at the source instead.
     observe(document.querySelector(".sidebar"));
     observe(document.querySelector(".topbar"));
-  };
-
-  const boot = () => {
-    let explicit = "";
-    try {
-      explicit = new URLSearchParams(window.location.search || "").get("lang") || "";
-    } catch (error) { /* no URL choice */ }
-    if (explicit) {
-      current = normalizeCode(explicit);
-      start();
-      return;
-    }
-    if (typeof fetch !== "function") {
-      start();
-      return;
-    }
-    // Follow the language chosen in setup (base language) when no URL
-    // override exists. Unknown translations fall back to English.
-    let settled = false;
-    const fallback = () => {
-      if (settled) return;
-      settled = true;
-      current = detect();
-      start();
-    };
-    const timer = setTimeout(fallback, 900);
-    fetch("/api/language-choice", {
-      headers: { Accept: "application/json" },
-      credentials: "same-origin",
-      cache: "no-store"
-    })
-      .then((response) => (response && response.ok ? response.json() : null))
-      .then((data) => {
-        if (settled) return;
-        const chosen = data && data.language ? normalizeCode(data.language) : "";
-        current = chosen || detect();
-        settled = true;
-        clearTimeout(timer);
-        start();
-      })
-      .catch(() => {
-        clearTimeout(timer);
-        fallback();
-      });
   };
 
   window.OffGridI18n = {
