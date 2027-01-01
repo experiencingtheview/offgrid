@@ -224,6 +224,18 @@ def _clean(value: Any, limit: int) -> str:
     return text[:limit]
 
 
+def _safe_int(value: Any, default: int, minimum: Optional[int] = None, maximum: Optional[int] = None) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        number = int(default)
+    if minimum is not None:
+        number = max(int(minimum), number)
+    if maximum is not None:
+        number = min(int(maximum), number)
+    return number
+
+
 def _normalize_phrase(value: Any) -> str:
     text = _clean(value, 400).lower()
     text = re.sub(r"[^a-z0-9]+", " ", text)
@@ -348,7 +360,7 @@ def normalize_action(raw: Any) -> Dict[str, Any]:
     return {"kind": kind, "params": params}
 
 
-def _clean_profile(raw: Mapping[str, Any], *, now_label: bool = True) -> Dict[str, Any]:
+def _clean_profile(raw: Mapping[str, Any]) -> Dict[str, Any]:
     name = _clean(raw.get("name"), 60)
     if not name:
         raise PanicError("Give the response profile a short name.")
@@ -443,7 +455,7 @@ def _normalize_incident(raw: Any) -> Optional[Dict[str, Any]]:
         "status": status,
         "appears_canceled": bool(raw.get("appears_canceled")),
         "apparent_canceled_at": _clean(raw.get("apparent_canceled_at"), 40),
-        "escalation_level": max(0, min(20, int(raw.get("escalation_level") or 0))),
+        "escalation_level": _safe_int(raw.get("escalation_level"), 0, 0, 20),
         "actions": actions[-200:],
         "evidence_id": _clean(raw.get("evidence_id"), 40),
         "false_alarm": bool(raw.get("false_alarm")),
@@ -489,16 +501,17 @@ def _normalize_state(raw: Any) -> Dict[str, Any]:
             if isinstance(record, Mapping) and record.get("hash") and record.get("salt"):
                 state["secrets"][key] = {
                     "algo": "pbkdf2-sha256",
-                    "iterations": int(record.get("iterations") or PBKDF2_ITERATIONS),
+                    "iterations": _safe_int(record.get("iterations"), PBKDF2_ITERATIONS, 1, 10_000_000),
                     "salt": _clean(record.get("salt"), 80),
                     "hash": _clean(record.get("hash"), 128),
-                    "words": max(1, min(40, int(record.get("words") or 1))),
+                    "words": _safe_int(record.get("words"), 1, 1, 40),
                 }
-    try:
-        cooldown = int(raw.get("cooldown_seconds", DEFAULT_COOLDOWN_SECONDS))
-    except (TypeError, ValueError):
-        cooldown = DEFAULT_COOLDOWN_SECONDS
-    state["cooldown_seconds"] = max(MIN_COOLDOWN_SECONDS, min(MAX_COOLDOWN_SECONDS, cooldown))
+    state["cooldown_seconds"] = _safe_int(
+        raw.get("cooldown_seconds", DEFAULT_COOLDOWN_SECONDS),
+        DEFAULT_COOLDOWN_SECONDS,
+        MIN_COOLDOWN_SECONDS,
+        MAX_COOLDOWN_SECONDS,
+    )
     cool_raw = raw.get("cooldown")
     if isinstance(cool_raw, Mapping):
         state["cooldown"] = {
@@ -569,12 +582,8 @@ def _normalize_state(raw: Any) -> Dict[str, Any]:
     state["false_alarms"] = false_alarms[-MAX_FALSE_ALARMS:]
     wizard = raw.get("wizard")
     if isinstance(wizard, Mapping):
-        try:
-            step = int(wizard.get("step") or 1)
-        except (TypeError, ValueError):
-            step = 1
         state["wizard"] = {
-            "step": max(1, min(len(_WIZARD_STEPS), step)),
+            "step": _safe_int(wizard.get("step"), 1, 1, len(_WIZARD_STEPS)),
             "completed": bool(wizard.get("completed")),
             "completed_at": _clean(wizard.get("completed_at"), 40),
         }
@@ -622,7 +631,7 @@ def _public_incident(
         "profile_name": incident.get("profile_name", ""),
         "mode": "test" if mode == "test" else "alert",
         "status": status,
-        "escalation_level": int(incident.get("escalation_level") or 0)
+        "escalation_level": _safe_int(incident.get("escalation_level"), 0, 0, 20)
         if (include_hidden or not appears)
         else 0,
         "actions": actions,
@@ -891,7 +900,7 @@ class PanicSystem:
         wizard = state.get("wizard") or {}
         return {
             "steps": steps,
-            "current": int(wizard.get("step") or 1),
+            "current": _safe_int(wizard.get("step"), 1, 1, len(_WIZARD_STEPS)),
             "next_step": next_step,
             "required_done": required_done,
             "completed": bool(wizard.get("completed")),
@@ -2013,9 +2022,15 @@ class PanicSystem:
             )
             if matched == "duress":
                 # Act-but-show: the shared screen sees a normal alert start.
+                # Hide quiet-action results from the immediate response too.
                 result["message"] = "Panic alert started."
                 result["mode"] = "alert"
                 result["phrase"] = "panic"
+                result["actions"] = [
+                    item
+                    for item in result.get("actions", [])
+                    if item.get("status") != "skipped_duress" and not item.get("hidden")
+                ]
             return result
 
     # -- cancel, duress cancel, I'm OK ----------------------------------

@@ -6,8 +6,11 @@ import io
 import json
 import re
 import tempfile
+import threading
 import types
 import unittest
+import urllib.error
+import urllib.request
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -202,8 +205,12 @@ class PanicTriggerTests(PanicTestCase):
         self.assertTrue(started["triggered"])
         self.assertEqual(started["phrase"], "panic")
         self.assertEqual(started["mode"], "alert")
-        statuses = {item["kind"]: item["status"] for item in started["actions"]}
-        self.assertEqual(statuses["alarm_lights"], "skipped_duress")
+        self.assertEqual(started["message"], "Panic alert started.")
+        response_statuses = [item["status"] for item in started["actions"]]
+        self.assertNotIn("skipped_duress", response_statuses)
+        backend_actions = quiet._load()["incidents"][-1]["actions"]
+        backend_statuses = {item["kind"]: item["status"] for item in backend_actions}
+        self.assertEqual(backend_statuses["alarm_lights"], "skipped_duress")
         quiet_alerts = PhoneCompanion(quiet.root).snapshot()["alerts"]
         self.assertTrue(any(item["title"] == "Panic alert" for item in quiet_alerts))
         public_audit = quiet.snapshot()["audit"]
@@ -217,6 +224,32 @@ class PanicTriggerTests(PanicTestCase):
         self.assertFalse(missed["matched"])
         self.assertFalse(missed["triggered"])
         self.assertEqual(len(quiet.audit_entries(include_hidden=True)), before)
+
+    def test_damaged_state_file_fails_soft_and_can_still_trigger(self):
+        self.configure()
+        self.system.trigger("hub_button")
+        path = state_path(self.root)
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw["cooldown_seconds"] = "not-a-number"
+        raw["secrets"]["panic_phrase"]["iterations"] = "bad"
+        raw["secrets"]["panic_phrase"]["words"] = "bad"
+        raw["wizard"]["step"] = "bad"
+        raw["incidents"][-1]["escalation_level"] = "bad"
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        repaired = PanicSystem(self.root, clock=lambda: self.clock[0])
+        snapshot = repaired.snapshot()
+        self.assertTrue(snapshot["ok"])
+        self.assertEqual(snapshot["status"], "active")
+        self.assertEqual(snapshot["cooldown_seconds"], 30)
+        self.assertEqual(snapshot["wizard"]["current"], 1)
+        self.assertEqual(snapshot["current"]["escalation_level"], 0)
+        self.assertTrue(repaired.cancel(CANCEL_PASSPHRASE)["canceled"])
+        path.write_text("{not json", encoding="utf-8")
+        broken = PanicSystem(self.root, clock=lambda: self.clock[0])
+        empty = broken.snapshot()
+        self.assertTrue(empty["ok"])
+        self.assertEqual(empty["status"], "idle")
+        self.assertTrue(broken.trigger("hub_button")["triggered"])
 
     def test_trigger_suppression_blocks_duplicate_active_alert(self):
         self.configure()
@@ -806,6 +839,82 @@ class PanicIntegrationTests(unittest.TestCase):
         status, data = app.handle_post("/api/panic", {"action": "explode"})
         self.assertEqual(status, 400)
 
+    def test_studio_panic_http_routes(self):
+        from offgrid.studio import StudioServer
+
+        class Runner:
+            def __init__(self, root):
+                self.workspace = types.SimpleNamespace(root=root)
+                self.system = PanicSystem(root, clock=lambda: 1_800_000_000.0)
+
+            def panic_status(self):
+                return self.system.snapshot()
+
+            def panic_action(self, payload):
+                return self.system.handle_action(payload)
+
+        server = StudioServer("127.0.0.1", 0, Runner(self.root))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def call(path, method="GET", payload=None):
+            data = None if payload is None else json.dumps(payload).encode("utf-8")
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{server.port}{path}",
+                data=data,
+                method=method,
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+            )
+            try:
+                with opener.open(req, timeout=10) as response:
+                    return response.status, json.loads(response.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read().decode("utf-8"))
+
+        try:
+            status, data = call("/v1/offgrid/panic")
+            self.assertEqual(status, 200)
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["status"], "idle")
+            status, data = call(
+                "/v1/offgrid/panic",
+                "POST",
+                {
+                    "action": "save_phrases",
+                    "panic_phrase": PANIC_PHRASE,
+                    "duress_phrase": DURESS_PHRASE,
+                    "cancel_passphrase": CANCEL_PASSPHRASE,
+                    "duress_cancel_passphrase": DURESS_CANCEL_PASSPHRASE,
+                },
+            )
+            self.assertEqual(status, 200, data)
+            self.assertTrue(data["ok"])
+            status, data = call(
+                "/v1/offgrid/panic",
+                "POST",
+                {"action": "trigger", "source": "hub_button", "tier": "hub"},
+            )
+            self.assertEqual(status, 200, data)
+            self.assertTrue(data["triggered"])
+            status, data = call("/v1/offgrid/panic")
+            self.assertEqual(status, 200)
+            self.assertEqual(data["status"], "active")
+            status, data = call(
+                "/v1/offgrid/panic", "POST", {"action": "cancel", "passphrase": "wrong"}
+            )
+            self.assertEqual(status, 400)
+            self.assertIn("error", data)
+            status, data = call(
+                "/v1/offgrid/panic",
+                "POST",
+                {"action": "cancel", "passphrase": CANCEL_PASSPHRASE},
+            )
+            self.assertEqual(status, 200, data)
+            self.assertTrue(data["canceled"])
+        finally:
+            server.stop()
+
     def test_cli_and_studio_route_registration(self):
         from offgrid import cli
 
@@ -915,6 +1024,7 @@ class PanicAssetTests(unittest.TestCase):
             "does not call 911",
         ):
             self.assertIn(marker, index)
+        self.assertIn("Recent panic audit", index)
         for marker in (
             "/v1/offgrid/panic",
             "loadPanic",
