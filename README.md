@@ -159,6 +159,8 @@ explanations, XP, levels, streaks, and a final challenge. See
 [docs/CONTROL_CENTER.md](docs/CONTROL_CENTER.md) for setup, all sections,
 state paths, safety limits, and troubleshooting.
 
+The **Control** view opens on a bright-first **system web**: a home hub with Power, Water, Warmth, Security and Learning nodes that expand in place, plus a **Full Dashboard** with real-unit charts for solar vs load, battery volts and state of charge, water tank level and 7-day use, and temperature. Temperature and propane stay separate readings, never one percentage. The theme follows the system light/dark setting, Scout guides every view and state with the repo character assets, and the house arm/disarm state stays in sync with the phone companion through the shared `.offgrid/house-state.json` state file. See [docs/CONTROL_CENTER.md](docs/CONTROL_CENTER.md).
+
 Recent follow-up tools make the Command Center useful in the field. You can
 run a real **model proof** that saves a fit card and watch a **live resource
 guard** while the model runs. **Chat** keeps local saved chat threads with

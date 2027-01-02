@@ -3,14 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0c1114">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f4f6fb" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e1117" media="(prefers-color-scheme: dark)">
   <meta name="referrer" content="no-referrer">
   <meta name="description" content="OffGrid Command Center: local laptop control terminal, AI learning game, hub, security, drones, library and coding.">
   <title>OffGrid Command Center</title>
   <link rel="stylesheet" href="./control.css">
   <link rel="stylesheet" href="./offgrid-i18n.css">
+  <script src="./system-web.js" defer></script>
   <script src="./control-i18n.js" defer></script>
   <script src="./control.js" defer></script>
+  <script src="./control-home.js" defer></script>
   <script src="./control-local.js" defer></script>
   <script src="./control-chat.js" defer></script>
   <script src="./control-learn.js" defer></script>
@@ -67,6 +71,7 @@
           <button id="global-search-close" type="button" class="button small secondary" hidden>Close</button>
         </form>
         <div class="top-chips">
+          <span id="house-armed-pill" class="chip house-armed-pill" role="status" aria-live="polite">House: checking…</span>
           <button id="refresh-view" type="button" class="button small secondary">Refresh</button>
         </div>
       </header>
@@ -156,6 +161,73 @@
         </section>
 
         <section id="view-control" class="view" data-view-panel="control" hidden>
+          <section id="system-web-card" class="card system-web-card" aria-labelledby="system-web-heading">
+            <div class="system-web-head">
+              <div>
+                <p class="eyebrow">Home web</p>
+                <h2 id="system-web-heading">Your home at a glance</h2>
+                <p id="system-web-mode-note" class="muted small">Tap a system node to expand its details in place.</p>
+              </div>
+              <div class="web-mode-switch" role="group" aria-label="Home view mode">
+                <button id="web-mode-web" type="button" class="button small primary" aria-pressed="true">System web</button>
+                <button id="web-mode-dashboard" type="button" class="button small secondary" aria-pressed="false">Full Dashboard</button>
+              </div>
+            </div>
+
+            <div id="system-web-stage" class="system-web-stage" data-layout="radial">
+              <svg id="system-web-spokes" class="system-web-spokes" aria-hidden="true" focusable="false"></svg>
+              <button type="button" class="web-hub" id="web-hub" aria-label="Home hub. Show home summary and tips">
+                <span class="web-hub-mark" aria-hidden="true">OG</span>
+                <span class="web-hub-label">Home hub</span>
+                <span class="web-hub-state" id="web-hub-state">Local · no cloud</span>
+              </button>
+              <button type="button" class="web-node node-power" data-system="power" aria-expanded="false" aria-controls="system-node-detail">
+                <span class="web-node-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg></span>
+                <span class="web-node-copy">
+                  <span class="web-node-label">Power</span>
+                  <span class="web-node-value" data-node-summary="power">Checking…</span>
+                </span>
+              </button>
+              <button type="button" class="web-node node-water" data-system="water" aria-expanded="false" aria-controls="system-node-detail">
+                <span class="web-node-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.7c3.5 4.6 6 7.8 6 11.1a6 6 0 0 1-12 0c0-3.3 2.5-6.5 6-11.1z"/></svg></span>
+                <span class="web-node-copy">
+                  <span class="web-node-label">Water</span>
+                  <span class="web-node-value" data-node-summary="water">Checking…</span>
+                </span>
+              </button>
+              <button type="button" class="web-node node-warmth" data-system="warmth" aria-expanded="false" aria-controls="system-node-detail">
+                <span class="web-node-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8c1.4 3.2 4.6 5.3 4.6 9.6a4.6 4.6 0 0 1-9.2 0c0-1.7.7-2.9 1.6-4.1.6 1.1 1.3 1.6 2 1.9-.4-2.7.1-5.1 1-7.4z"/></svg></span>
+                <span class="web-node-copy">
+                  <span class="web-node-label">Warmth</span>
+                  <span class="web-node-value" data-node-summary="warmth">Checking…</span>
+                  <span class="web-node-subvalue" data-node-summary="warmth-propane">Propane —</span>
+                </span>
+              </button>
+              <button type="button" class="web-node node-security" data-system="security" aria-expanded="false" aria-controls="system-node-detail">
+                <span class="web-node-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.6 4.5 5.5v6c0 4.4 3.1 7.9 7.5 9.9 4.4-2 7.5-5.5 7.5-9.9v-6L12 2.6z"/><path d="m8.8 11.9 2.3 2.3 4.1-4.4"/></svg></span>
+                <span class="web-node-copy">
+                  <span class="web-node-label">Security</span>
+                  <span class="web-node-value" data-node-summary="security">Checking…</span>
+                </span>
+              </button>
+              <button type="button" class="web-node node-learning" data-system="learning" aria-expanded="false" aria-controls="system-node-detail">
+                <span class="web-node-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5.2c2.9-.6 5.8-.1 8.5 1.5 2.7-1.6 5.6-2.1 8.5-1.5v12.6c-2.9-.6-5.8-.1-8.5 1.5-2.7-1.6-5.6-2.1-8.5-1.5V5.2z"/><path d="M12 6.7v12.6"/></svg></span>
+                <span class="web-node-copy">
+                  <span class="web-node-label">Learning</span>
+                  <span class="web-node-value" data-node-summary="learning">Checking…</span>
+                </span>
+              </button>
+            </div>
+
+            <div id="system-web-scout" class="system-web-scout" data-mood="pointing">
+              <figure class="system-scout-figure"><img id="system-web-scout-image" class="system-scout-art" src="./assets/characters/scout/scout-pointing.webp" alt="Scout, your local guide" width="64" height="64" decoding="async"></figure>
+              <p id="system-web-scout-line" class="system-web-scout-line" role="status" aria-live="polite">Scout is checking your home readings.</p>
+            </div>
+
+            <div id="system-node-detail" class="system-node-detail" aria-live="polite" hidden></div>
+            <div id="system-full-dashboard" class="system-full-dashboard" aria-live="polite" hidden></div>
+          </section>
+
           <div class="hero card">
             <div>
               <p class="eyebrow">Local control</p>
@@ -180,6 +252,15 @@
           </article>
 
           <div id="overview-cards" class="card-grid" aria-live="polite">
+            <article class="card stat-card" id="overview-house-card">
+              <h3>House armed state</h3>
+              <p id="overview-armed-state" class="stat-value" data-armed-state>Checking…</p>
+              <p class="muted small">Arm or disarm here and on the phone dashboard. Both stay in sync.</p>
+              <div class="button-row wrap">
+                <button id="overview-arm" type="button" class="button small primary" data-house-armed="true">Arm</button>
+                <button id="overview-disarm" type="button" class="button small secondary" data-house-armed="false">Disarm</button>
+              </div>
+            </article>
             <article class="card stat-card">
               <h3>System limits</h3>
               <p id="overview-system" class="stat-value">Loading…</p>
@@ -918,6 +999,15 @@
             </div>
             <p id="security-overall" class="lede">Checking local posture…</p>
             <p id="security-error" class="error" role="alert" hidden></p>
+            <div id="security-armed-box" class="security-armed-box">
+              <h3>House armed state</h3>
+              <p id="security-armed-state" class="stat-value" data-armed-state>Checking…</p>
+              <p class="muted small">Shared with the Command Center overview and the phone companion.</p>
+              <div class="button-row wrap">
+                <button id="security-arm" type="button" class="button small primary" data-house-armed="true">Arm</button>
+                <button id="security-disarm" type="button" class="button small secondary" data-house-armed="false">Disarm</button>
+              </div>
+            </div>
             <div id="security-ai-fix-box" class="result-box" hidden>
               <strong>AI security fix</strong>
               <p class="muted small">When checks find issues, the local AI can review them and start safe fixes on this computer on its own. It uses only the local model and reversible actions. Nothing is sent to the cloud.</p>
@@ -1772,6 +1862,10 @@
       <p id="lock-overlay-meta" class="muted small" hidden></p>
       <p class="muted small">Enter your lock password to unlock notes and chats on this page.</p>
       <p class="muted small"><strong>There is no password recovery. A forgotten password cannot be recovered.</strong></p>
+      <div id="scout-lock" class="scout-strip">
+        <figure class="scout-strip-figure"><img class="scout-strip-art" src="./assets/characters/scout/scout-expr-confused.webp" alt="Scout, your local guide" width="56" height="56" decoding="async"></figure>
+        <p id="scout-lock-line" class="scout-strip-line" role="status" aria-live="polite">Scout stays local too. Your lock check happens only on this computer.</p>
+      </div>
       <form id="lock-unlock-form" class="stack-form">
         <label for="lock-unlock-password">Lock password</label>
         <input id="lock-unlock-password" type="password" maxlength="400" autocomplete="current-password">
@@ -1793,6 +1887,10 @@
         <button id="onboarding-close" type="button" class="icon-button" aria-label="Close setup" hidden>✕</button>
       </div>
       <p class="muted">This runs once. You can change limits later in <strong>System &amp; Model</strong>. Nothing downloads or starts here.</p>
+      <div id="scout-onboarding" class="scout-strip">
+        <figure class="scout-strip-figure"><img class="scout-strip-art" src="./assets/characters/scout/scout-waving.webp" alt="Scout, your local guide" width="56" height="56" decoding="async"></figure>
+        <p id="scout-onboarding-line" class="scout-strip-line" role="status" aria-live="polite">Scout will guide this one-time setup. You can change every limit later.</p>
+      </div>
       <div id="onboarding-measured" class="measured-grid" aria-live="polite"></div>
       <form id="onboarding-form" class="stack-form" novalidate>
         <fieldset class="form-section">
@@ -1911,6 +2009,16 @@
       </form>
     </div>
   </div>
+
+  <aside id="scout-guide" class="scout-guide" role="status" aria-live="polite" aria-label="Scout guide" data-mood="waving">
+    <figure class="scout-guide-figure">
+      <img id="scout-guide-image" class="scout-guide-art" src="./assets/characters/scout/scout-waving.webp" alt="Scout, your local guide" width="72" height="72" decoding="async">
+    </figure>
+    <div class="scout-guide-copy">
+      <p class="eyebrow">Scout</p>
+      <p id="scout-guide-line" class="scout-guide-line">Hi, I am Scout. I stay with you on every screen and explain each step.</p>
+    </div>
+  </aside>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <noscript><p class="noscript">OffGrid Command Center needs JavaScript enabled locally.</p></noscript>

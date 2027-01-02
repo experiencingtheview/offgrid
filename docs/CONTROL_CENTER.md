@@ -72,6 +72,33 @@ shows below the quick links when the newest scheduled backup has no
 verification or is 30 days old or more, with a button that opens the backup
 settings in the System view. The card is a starting point for the other sections.
 
+The top of the Control view is the **system web**: a bright-first home hub at
+the center with nodes for **Power**, **Water**, **Warmth**, **Security** and
+**Learning**. Tap a node to expand its details in place under the web; tap it
+again to close. The web switches to a stacked list below 680 px so nodes,
+labels and spokes never overlap at any viewport width. The **Full Dashboard**
+button expands all five systems at once with reading tiles and labeled charts
+that use real units: solar vs load in watts, 24-hour battery volts and state of
+charge, water tank level and 7-day water use, and the temperature trend.
+Temperature and propane are always separate readings and are never merged into
+one percentage. Charts draw only recorded samples from
+`.offgrid/house-history.json`; the dashboard records one sample on load and
+at most one every five minutes while the Command Center stays open (the
+15-second armed-state poll also records a sample when one is due), so 24-hour
+and 7-day trends fill with real use. With no configured devices, no available
+readings, or no samples yet, charts show an honest empty state instead of fake
+data. The theme is bright by
+default, follows the system light/dark setting, and gives each system its own
+color. Scout appears in his guide role on every view, state, alert, error and
+empty state, including a persistent animated dock, the system web, empty
+charts, onboarding and the lock overlay, using the existing character assets in
+`offgrid/web/assets/characters/scout/`. The **House armed state** cards and the
+Security view share `.offgrid/house-state.json` with the phone companion, so
+Arm and Disarm stay in sync across both surfaces. Readings come from the same
+local device registry as Studio and refresh when the view loads; no cloud
+service is used. If devices are configured but no reading is available, the
+dashboard reports that state and shows no fake values.
+
 Views have shareable local links such as `#chat`, `#learn`, `#field`,
 `#library`, `#coding`, `#system`, `#hub`, and `#security`, so a refresh or the
 browser Back button returns to the same section and active lesson. A global
@@ -1009,6 +1036,8 @@ Everything is inside the chosen workspace or app folder:
 | `.offgrid/command-center/profile.json` | measured hardware, system limits, preferences |
 | `.offgrid/command-center/learning.json` | learning profile, projects, custom topics, progress, active lesson |
 | `.offgrid/command-center/security-events.json` | private incident log |
+| `.offgrid/house-state.json` | shared house armed state for Command Center and the phone companion (written by both surfaces) |
+| `.offgrid/house-history.json` | bounded private web dashboard samples (7.5-day window, at most 2500 samples, not backed up) |
 | `.offgrid/command-center/security-actions.jsonl` | redacted security action audit log |
 | `.offgrid/command-center/security-undos/` | private undo snapshots for security actions (may hold previous workspace file text; not backed up) |
 | `.offgrid/command-center/security-autofix.json` | last redacted AI security fix report and manual steps |

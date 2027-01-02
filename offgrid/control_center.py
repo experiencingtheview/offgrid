@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from . import language_packs, learning_content
+from . import house_dashboard, house_state, language_packs, learning_content
 from .coding_workbench import CodingWorkbench, CodingWorkbenchError
 from .control_local_model import (
     LOCAL_ENDPOINT_FIELDS,
@@ -2354,6 +2354,16 @@ class ControlCenterApp:
                 }
             if route == "/api/overview":
                 return 200, self._overview()
+            if route == "/api/house":
+                try:
+                    house_dashboard.record_if_due(
+                        self.root, self.config, clock=self.clock
+                    )
+                except Exception:  # noqa: BLE001 - polling stays fast and safe
+                    pass
+                return 200, {"ok": True, **house_state.read_state(self.root)}
+            if route == "/api/house/dashboard":
+                return 200, self._house_dashboard_payload()
             if route == "/api/onboarding":
                 return 200, self._onboarding_payload()
             if route == "/api/guided-setup":
@@ -2720,6 +2730,7 @@ class ControlCenterApp:
         return {
             "/api/onboarding": self._post_onboarding,
             "/api/system": self._post_system,
+            "/api/house/armed": self._post_house_armed,
             "/api/model/provision": self._post_model_provision,
             "/api/model/provision/start": self._post_model_provision_start,
             "/api/model/provision/cancel": self._post_model_provision_cancel,
@@ -2853,7 +2864,41 @@ class ControlCenterApp:
                 raise
             return self._map_exception(exc)
 
+    def _house_dashboard_payload(self) -> Dict[str, Any]:
+        try:
+            return {
+                "ok": True,
+                **house_dashboard.collect_dashboard(
+                    self.root,
+                    self.config,
+                    clock=self.clock,
+                    min_interval=house_dashboard.AUTO_SAMPLE_MIN_INTERVAL,
+                ),
+            }
+        except Exception as exc:  # noqa: BLE001 - dashboard stays usable
+            return {
+                "ok": True,
+                "house": house_state.read_state(self.root),
+                "connected": False,
+                "readings": house_dashboard.empty_readings(),
+                "history": [],
+                "message": "House readings are not available right now.",
+                "warnings": [str(exc)[:200]],
+                "recorded": False,
+            }
+
     # -- onboarding/system ----------------------------------------------
+    def _post_house_armed(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        if set(body) != {"armed"}:
+            raise RequestError("send only the armed value")
+        try:
+            state = house_state.set_armed(
+                self.root, body.get("armed"), source="command_center"
+            )
+        except house_state.HouseStateError as exc:
+            raise RequestError(str(exc)) from None
+        return 200, {"ok": True, **state}
+
     def _post_onboarding(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         if body.get("confirm") is not True:
             raise RequestError("confirm=true is required to finish first-run setup")

@@ -2785,6 +2785,101 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     }
   };
 
+  // Stage 3 web surface: opening system web, in-place node details, Full
+  // Dashboard, separate warmth readings, Scout guide, and arm state sync.
+  const checkSystemWeb = async () => {
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: 1280,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await openView("control", "the Control view for the system web check");
+    await waitFor(
+      cdp,
+      "Boolean(document.querySelectorAll('#system-web-stage .web-node').length === 5 && document.querySelector('[data-view-panel=\"control\"]').firstElementChild && document.querySelector('[data-view-panel=\"control\"]').firstElementChild.id === 'system-web-card')",
+      "the system web to be the first Control card",
+      timeoutMs
+    );
+    const dock = await evaluate(
+      cdp,
+      `(() => {
+        const guide = document.getElementById('scout-guide');
+        const image = document.getElementById('scout-guide-image');
+        const line = document.getElementById('scout-guide-line');
+        const style = image ? window.getComputedStyle(image) : null;
+        return {
+          visible: Boolean(guide && guide.getBoundingClientRect().width > 20),
+          src: image ? String(image.getAttribute('src') || '') : '',
+          line: line ? String(line.textContent || '').trim() : '',
+          animation: style ? String(style.animationName || '') : '',
+        };
+      })()`
+    );
+    if (!dock || !dock.visible || !String(dock.src || "").startsWith("./assets/characters/scout/scout-") || !String(dock.src || "").endsWith(".webp") || !dock.line || !dock.animation || dock.animation === "none") {
+      throw new Error("the Scout guide dock is missing or not animated: " + JSON.stringify(dock || {}));
+    }
+    await evaluate(cdp, "document.querySelector('#system-web-stage .web-node[data-system=\"power\"]').click(); true");
+    await waitFor(
+      cdp,
+      "Boolean(!document.getElementById('system-node-detail').hidden && /Power/.test((document.getElementById('system-node-detail').querySelector('h3') || {}).textContent || '') && document.querySelector('#system-web-stage .web-node[data-system=\"power\"]').getAttribute('aria-expanded') === 'true')",
+      "the Power node details to expand in place",
+      timeoutMs
+    );
+    await evaluate(cdp, "document.getElementById('web-mode-dashboard').click(); true");
+    await waitFor(
+      cdp,
+      "Boolean(!document.getElementById('system-full-dashboard').hidden && document.querySelectorAll('#system-full-dashboard .dashboard-panel').length === 5 && document.querySelectorAll('#system-full-dashboard .chart-card').length === 4)",
+      "the Full Dashboard with five system panels and four charts",
+      timeoutMs
+    );
+    await settlePage(cdp);
+    await checkNoHorizontalOverflow("the Full Dashboard");
+    const dashboard = await evaluate(
+      cdp,
+      `(() => {
+        const panels = Array.from(document.querySelectorAll('#system-full-dashboard .dashboard-panel')).map((node) => node.getAttribute('data-system'));
+        const charts = Array.from(document.querySelectorAll('#system-full-dashboard .chart-card')).map((node) => node.getAttribute('data-chart'));
+        const readings = Array.from(document.querySelectorAll('#system-full-dashboard .reading-tile')).map((node) => node.getAttribute('data-reading'));
+        const chartScouts = document.querySelectorAll('#system-full-dashboard .chart-empty img').length;
+        return {
+          panels,
+          charts,
+          readings,
+          chartScouts,
+          mergedKey: readings.some((id) => /score|combined|warmth/i.test(String(id || ''))),
+        };
+      })()`
+    );
+    if (!dashboard || !Array.isArray(dashboard.panels) || dashboard.panels.join(",") !== "power,water,warmth,security,learning") {
+      throw new Error("the Full Dashboard panels are incomplete: " + JSON.stringify(dashboard || {}));
+    }
+    if (!Array.isArray(dashboard.charts) || dashboard.charts.join(",") !== "power,battery,water,temperature") {
+      throw new Error("the Full Dashboard charts are incomplete: " + JSON.stringify(dashboard || {}));
+    }
+    if (!Array.isArray(dashboard.readings) || !dashboard.readings.includes("indoor_temp") || !dashboard.readings.includes("propane") || dashboard.mergedKey) {
+      throw new Error("temperature and propane are not separate readings: " + JSON.stringify(dashboard || {}));
+    }
+    if (Number(dashboard.chartScouts) !== 4) {
+      throw new Error("empty chart states are missing Scout: " + JSON.stringify(dashboard || {}));
+    }
+    await evaluate(cdp, "window.scrollTo(0, 0); document.getElementById('overview-arm').click(); true");
+    await waitFor(
+      cdp,
+      "Boolean(/House: Armed/.test(document.getElementById('house-armed-pill').textContent || '') && Array.from(document.querySelectorAll('[data-armed-state]')).every((node) => /Armed/.test(node.textContent || '')))",
+      "Arm house to update web and dashboard state",
+      timeoutMs
+    );
+    await evaluate(cdp, "document.getElementById('overview-disarm').click(); true");
+    await waitFor(
+      cdp,
+      "Boolean(/House: Disarmed/.test(document.getElementById('house-armed-pill').textContent || '') && Array.from(document.querySelectorAll('[data-armed-state]')).every((node) => /Disarmed/.test(node.textContent || '')))",
+      "Disarm house to restore the shared state",
+      timeoutMs
+    );
+    await evaluate(cdp, "document.getElementById('web-mode-web').click(); true");
+  };
+
   await cdp.send("Emulation.setDeviceMetricsOverride", {
     width: 1280,
     height: 900,
@@ -2795,6 +2890,7 @@ async function runCheck(cdp, appUrl, timeoutMs, workspaceRoot) {
     await checkKeyboardAccess();
     await checkReducedMotion();
     await checkZoomedLayout();
+    await checkSystemWeb();
   } finally {
     await cdp.send("Emulation.clearDeviceMetricsOverride");
   }
