@@ -96,6 +96,7 @@ class FieldChecklistTests(unittest.TestCase):
                 "battery_fire",
                 "road_stop_lines",
                 "night_power",
+                "drone_repeater_flight",
             ],
         )
         for item in items:

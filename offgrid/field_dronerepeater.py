@@ -24,6 +24,10 @@ treetop or mast with a drone.  It is a simulation only:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import math
+import re
+import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -41,20 +45,58 @@ from .field_p5common import (
 from .field_r13common import (
     clean,
     load_state as load_strict_state,
+    parse_stamp,
     rows,
+    state_file,
 )
 from .field_r8common import reject_contact_text
 from .field_sources import source_records
+from .path_safety import is_link_like
+from .private import ensure_private_dir, harden_file, mode_of
+from .private_state import iso_stamp, parse_iso_stamp
 
 STATE_FILENAME = "drone-repeater.json"
+ARCHIVE_FILENAME = "drone-repeater-archive.json"
 SCHEMA_VERSION = 1
 MAX_PLANS = 200
 MAX_RUNS = 500
 MAX_CHECKINS = 2000
 MAX_MARKERS = 500
+MAX_SURVEYS = 200
+MAX_DROP_ZONES = 200
 MAX_NAME = 120
 MAX_NOTE = 400
 MAX_CHECKIN_NOTE = 300
+
+PREFLIGHT_CHECKS: Tuple[Tuple[str, str, str], ...] = (
+    ("plan_and_limits", "check_plan_limits", "plan and limits"),
+    ("measured_wind_and_gust", "check_wind_gust", "measured wind and gust"),
+    ("airspace", "check_airspace", "airspace"),
+    ("people_and_drop_zone", "check_people_drop_zone", "people and drop zone"),
+    ("payload_and_mount_secure", "check_payload_mount", "payload and mount secure"),
+    ("battery_level", "check_battery", "battery level"),
+    ("failsafe_set", "check_failsafe", "failsafe set"),
+)
+LAUNCH_CONFIRM_TTL_SECONDS = 15 * 60
+WIND_DIRECTIONS = ("steady", "headwind", "tailwind", "crosswind")
+SURVEY_HEALTH = ("good", "fair", "poor", "unknown")
+RADIO_PRESETS: Dict[str, float] = {
+    "short-fast": 2.0,
+    "medium-fast": 5.0,
+    "long-fast": 8.0,
+    "long-slow": 12.0,
+}
+PHOTO_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp")
+MAX_PHOTO_BYTES = 10 * 1024 * 1024
+PHOTO_SUBDIRECTORY = "drone-repeater/photos"
+CHECKIN_OVERDUE_SECONDS = 24 * 3600
+MIN_CLEAR_DROP_RADIUS_M = 10.0
+COLD_WEATHER_THRESHOLD_C = 10.0
+COLD_WEATHER_PENALTY_PER_C_PCT = 0.5
+MAX_COLD_WEATHER_PENALTY_PCT = 20.0
+MAX_WIND_UNCERTAINTY_MPS = 10.0
+MAX_HOVER_UNCERTAINTY_S = 60.0
+MAX_BATTERY_UNCERTAINTY_PCT = 50.0
 
 STRUCTURES = ("tree", "mast")
 RADIOS = ("meshtastic", "meshcore")
@@ -169,10 +211,12 @@ LIMITS = (
     "only a simulation. It enforces a geofence around launch in the simulation, "
     "records a return-to-home or land-in-place decision for each failsafe, and "
     "needs a recorded human launch confirmation before a simulated flight can "
-    "launch or move. It has no autonomous pursuit, following or tracking. The "
-    "part-107 guidance is general information, not legal advice, flight "
-    "approval or FAA authorization. Do not use it as a preflight checklist or "
-    "flight authorization. Data stays local and unencrypted."
+    "launch or move, with named preflight checks. It has no autonomous "
+    "pursuit, following or tracking. The part-107 guidance is general "
+    "information, not legal advice, flight approval or FAA authorization. Do "
+    "not use it as a preflight checklist or flight authorization. Data stays "
+    "local and unencrypted; the privacy action reports local file permissions "
+    "and retention options."
 )
 
 PART_107_LIMITS = (
@@ -332,12 +376,79 @@ def _fallbacks(value: Any) -> List[str]:
     return modes
 
 
+def _clock_seconds(clock: Any = None) -> float:
+    try:
+        value = float(clock()) if callable(clock) else None
+        if value is not None and math.isfinite(value):
+            return value
+    except Exception:  # noqa: BLE001 - keep timing usable if a clock fails
+        pass
+    parsed = parse_iso_stamp(stamp(clock))
+    if parsed is not None:
+        return parsed
+    import time
+
+    return time.time()
+
+
+def _format_age(seconds: int) -> str:
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        return f"{seconds // 60} min ago"
+    hours = seconds // 3600
+    minutes = (seconds % 3600) // 60
+    return f"{hours} h {minutes} min ago"
+
+
+def checkin_freshness(last_heard_at: Any, now_seconds: float) -> Dict[str, Any]:
+    """Return last-heard age, display text and stale flag for one node."""
+    heard_seconds = parse_iso_stamp(last_heard_at)
+    if heard_seconds is None:
+        return {
+            "last_heard_at": "",
+            "last_heard_age_seconds": None,
+            "last_heard_display": "unknown",
+            "last_heard_stale": True,
+            "stale": True,
+        }
+    age = max(0, int(now_seconds - heard_seconds))
+    stale = age > CHECKIN_OVERDUE_SECONDS
+    display = _format_age(age)
+    if stale:
+        display += " - stale, check the node"
+    return {
+        "last_heard_at": clean(last_heard_at, 40),
+        "last_heard_age_seconds": age,
+        "last_heard_display": display,
+        "last_heard_stale": stale,
+        "stale": stale,
+    }
+
+
+def redact_site_label(value: Any) -> str:
+    """Hide a site label in summaries while keeping rows distinguishable."""
+    text = ""
+    try:
+        text = clean(value, MAX_NAME)
+    except ValueError:
+        text = ""
+    if not text:
+        return ""
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:6]
+    return f"redacted-site-{digest}"
+
+
 def _cruise_energy(distance_m: float, wind_mps: float) -> float:
-    return distance_m * BATTERY_CRUISE_PCT_PER_M * (1.0 + wind_mps / WIND_ENERGY_DIVISOR)
+    factor = 1.0 + wind_mps / WIND_ENERGY_DIVISOR
+    if wind_mps < 0:
+        factor = max(0.5, factor)
+    return distance_m * BATTERY_CRUISE_PCT_PER_M * factor
 
 
 def _cruise_time(distance_m: float, speed_mps: float, wind_mps: float) -> float:
-    ground = max(speed_mps * 0.5, speed_mps - wind_mps * WIND_SPEED_FACTOR)
+    ground = speed_mps - wind_mps * WIND_SPEED_FACTOR
+    ground = max(speed_mps * 0.5, min(speed_mps * 1.5, ground))
     return distance_m / ground
 
 
@@ -348,19 +459,169 @@ def _vertical_energy(start_m: float, end_m: float) -> float:
     return (-delta) * BATTERY_DESCENT_PCT_PER_M
 
 
-def _mission_energy(plan: Mapping[str, Any], kind: str, wind_mps: float) -> float:
+def _wind_components(
+    wind_mps: float,
+    direction: str,
+    *,
+    outbound_wind_mps: Any = "",
+    return_wind_mps: Any = "",
+) -> Tuple[float, float]:
+    """Return signed headwind components for the outbound and return legs.
+
+    A positive value is a headwind (more energy).  A negative value is a
+    tailwind (less energy).  ``steady`` keeps the old behaviour: the same wind
+    penalty on both legs.
+    """
+    base = float(wind_mps)
+    if direction == "steady":
+        outbound = base
+        returning = base
+    elif direction == "headwind":
+        outbound = base
+        returning = -base
+    elif direction == "tailwind":
+        outbound = -base
+        returning = base
+    else:
+        outbound = 0.0
+        returning = 0.0
+    if outbound_wind_mps not in (None, ""):
+        outbound = _number(
+            outbound_wind_mps,
+            "outbound wind",
+            minimum=0.0,
+            maximum=MAX_SIM_WIND_MPS,
+        )
+    if return_wind_mps not in (None, ""):
+        returning = _number(
+            return_wind_mps,
+            "return wind",
+            minimum=0.0,
+            maximum=MAX_SIM_WIND_MPS,
+        )
+    return round(outbound, 1), round(returning, 1)
+
+
+def _mission_energy(
+    plan: Mapping[str, Any],
+    kind: str,
+    outbound_wind_mps: float,
+    return_wind_mps: float,
+    *,
+    hover_s: Optional[float] = None,
+) -> float:
     cruise = float(plan["cruise_alt_m"])
     site_alt = float(plan["release_alt_m"])
     distance = float(plan["distance_m"])
+    hover = float(plan["hover_s"] if hover_s is None else hover_s)
     total = BATTERY_TAKEOFF_PCT + cruise * BATTERY_CLIMB_PCT_PER_M
-    total += _cruise_energy(distance, wind_mps)
+    total += _cruise_energy(distance, outbound_wind_mps)
     total += _vertical_energy(cruise, site_alt)
-    total += float(plan["hover_s"]) * BATTERY_HOVER_PCT_PER_S
+    total += hover * BATTERY_HOVER_PCT_PER_S
     total += BATTERY_RELEASE_PCT if kind == "deploy" else BATTERY_PICKUP_PCT
     total += _vertical_energy(site_alt, cruise)
-    total += _cruise_energy(distance, wind_mps)
+    total += _cruise_energy(distance, return_wind_mps)
     total += cruise * BATTERY_DESCENT_PCT_PER_M + BATTERY_LAND_PCT
     return total
+
+
+def _cold_weather(air_temp_c: Optional[float]) -> Dict[str, Any]:
+    """Return a labelled conservative cold-battery penalty, not maker data."""
+    if air_temp_c is None:
+        return {
+            "air_temp_c": None,
+            "applied": False,
+            "battery_penalty_pct": 0.0,
+            "note": "No air temperature was entered; no cold-weather battery penalty was applied.",
+        }
+    temp = float(air_temp_c)
+    penalty = max(
+        0.0,
+        min(
+            MAX_COLD_WEATHER_PENALTY_PCT,
+            (COLD_WEATHER_THRESHOLD_C - temp) * COLD_WEATHER_PENALTY_PER_C_PCT,
+        ),
+    )
+    applied = penalty > 0.0
+    return {
+        "air_temp_c": round(temp, 1),
+        "applied": applied,
+        "battery_penalty_pct": round(penalty, 1),
+        "note": (
+            "Conservative simulation battery penalty for cold air, not aircraft "
+            "maker data. Follow the aircraft and battery maker limits for any real flight."
+        ),
+        "warning": (
+            f"cold air {temp:g} C: a conservative {round(penalty, 1):.1f}% battery "
+            "penalty was applied for this simulation only; follow the aircraft "
+            "and battery maker limits for any real flight"
+        )
+        if applied
+        else "",
+    }
+
+
+def _energy_range(
+    plan: Mapping[str, Any],
+    kind: str,
+    *,
+    outbound_wind_mps: float,
+    return_wind_mps: float,
+    battery_pct: float,
+    cold_penalty_pct: float,
+) -> Dict[str, Any]:
+    """Report best, expected and worst mission and return energy values."""
+    wind_unc = max(0.0, float(plan.get("wind_uncertainty_mps", 0.0) or 0.0))
+    hover_unc = max(0.0, float(plan.get("hover_uncertainty_s", 0.0) or 0.0))
+    battery_unc = max(0.0, float(plan.get("battery_uncertainty_pct", 0.0) or 0.0))
+    hover_nominal = float(plan["hover_s"])
+    reserve = float(plan["reserve_pct"])
+    base_battery = max(0.0, float(battery_pct) - float(cold_penalty_pct))
+
+    def scenario(out_delta: float, ret_delta: float, hover: float, battery: float) -> Dict[str, Any]:
+        hover_value = max(0.0, hover)
+        mission = _mission_energy(
+            plan,
+            kind,
+            outbound_wind_mps + out_delta,
+            return_wind_mps + ret_delta,
+            hover_s=hover_value,
+        )
+        start_battery = max(0.0, min(100.0, battery))
+        landing = start_battery - mission
+        return_energy = _failsafe_return_energy(
+            plan,
+            return_wind_mps + ret_delta,
+            position="site",
+            altitude_m=float(plan["release_alt_m"]),
+        )
+        return {
+            "battery_start_pct": round(start_battery, 1),
+            "mission_energy_pct": round(mission, 1),
+            "return_energy_pct": round(return_energy, 1),
+            "landing_battery_pct": round(landing, 1),
+        }
+
+    best = scenario(-wind_unc, -wind_unc, hover_nominal - hover_unc, base_battery + battery_unc)
+    expected = scenario(0.0, 0.0, hover_nominal, base_battery)
+    worst = scenario(
+        wind_unc, wind_unc, hover_nominal + hover_unc, base_battery - battery_unc
+    )
+    worst_below = worst["landing_battery_pct"] < reserve - 1e-9
+    return {
+        "best": best,
+        "expected": expected,
+        "worst": worst,
+        "reserve_pct": reserve,
+        "worst_case_landing_battery_pct": worst["landing_battery_pct"],
+        "worst_case_below_reserve": worst_below,
+        "uncertainty": {
+            "wind_mps": round(wind_unc, 1),
+            "hover_s": round(hover_unc, 1),
+            "battery_pct": round(battery_unc, 1),
+            "cold_battery_penalty_pct": round(float(cold_penalty_pct), 1),
+        },
+    }
 
 
 def _choose_fallback(
@@ -391,7 +652,7 @@ def _choose_fallback(
 
 def _failsafe_return_energy(
     plan: Mapping[str, Any],
-    wind_mps: float,
+    return_wind_mps: float,
     *,
     position: str,
     altitude_m: float,
@@ -402,13 +663,15 @@ def _failsafe_return_energy(
     site_alt = float(plan["release_alt_m"])
     return (
         _vertical_energy(site_alt, cruise)
-        + _cruise_energy(float(plan["distance_m"]), wind_mps)
+        + _cruise_energy(float(plan["distance_m"]), return_wind_mps)
         + cruise * BATTERY_DESCENT_PCT_PER_M
         + BATTERY_LAND_PCT
     )
 
 
-def _failsafe_return_time(plan: Mapping[str, Any], wind_mps: float, position: str) -> float:
+def _failsafe_return_time(
+    plan: Mapping[str, Any], return_wind_mps: float, position: str
+) -> float:
     speed = float(plan["cruise_speed_mps"])
     climb_speed = float(plan["climb_speed_mps"])
     cruise = float(plan["cruise_alt_m"])
@@ -417,7 +680,7 @@ def _failsafe_return_time(plan: Mapping[str, Any], wind_mps: float, position: st
     site_alt = float(plan["release_alt_m"])
     return (
         abs(site_alt - cruise) / climb_speed
-        + _cruise_time(float(plan["distance_m"]), speed, wind_mps)
+        + _cruise_time(float(plan["distance_m"]), speed, return_wind_mps)
         + cruise / climb_speed
     )
 
@@ -431,6 +694,11 @@ def _run_flight(
     battery_pct: float,
     fault: str,
     fault_phase: str,
+    outbound_wind_mps: Optional[float] = None,
+    return_wind_mps: Optional[float] = None,
+    wind_direction: str = "steady",
+    air_temp_c: Optional[float] = None,
+    drop_zone: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Run one deterministic deploy or retrieval simulation.
 
@@ -443,7 +711,22 @@ def _run_flight(
     nav_log: List[Dict[str, Any]] = []
     warnings: List[str] = []
     clock = 0.0
-    battery = float(battery_pct)
+    out_wind = float(wind_mps if outbound_wind_mps is None else outbound_wind_mps)
+    ret_wind = float(wind_mps if return_wind_mps is None else return_wind_mps)
+    wind_for_nav = max(abs(out_wind), abs(ret_wind), abs(float(wind_mps)))
+    cold = _cold_weather(air_temp_c)
+    if cold.get("applied") and cold.get("warning"):
+        warnings.append(str(cold["warning"]))
+    effective_battery = max(0.0, float(battery_pct) - float(cold["battery_penalty_pct"]))
+    battery = effective_battery
+    energy_range = _energy_range(
+        plan,
+        kind,
+        outbound_wind_mps=out_wind,
+        return_wind_mps=ret_wind,
+        battery_pct=float(battery_pct),
+        cold_penalty_pct=float(cold["battery_penalty_pct"]),
+    )
     cruise_alt = float(plan["cruise_alt_m"])
     site_alt = float(plan["release_alt_m"])
     distance = float(plan["distance_m"])
@@ -474,12 +757,12 @@ def _run_flight(
             mode = "gps"
         else:
             mode = _choose_fallback(
-                plan, altitude_m=altitude_m, wind_mps=wind_mps, range_m=range_m
+                plan, altitude_m=altitude_m, wind_mps=wind_for_nav, range_m=range_m
             )
         nav_log.append({"phase": phase, "mode": mode or "none", "gps_ok": gps_ok})
         return mode
 
-    estimate = _mission_energy(plan, kind, wind_mps)
+    estimate = _mission_energy(plan, kind, out_wind, ret_wind)
 
     def result(
         outcome: str,
@@ -501,9 +784,23 @@ def _run_flight(
             "flight_go": flight_go,
             "released": released,
             "picked_up": picked_up,
+            "battery_start_pct": round(float(battery_pct), 1),
+            "effective_battery_start_pct": round(effective_battery, 1),
             "battery_end_pct": round(max(0.0, battery), 1),
             "duration_s": round(clock, 1),
             "estimated_energy_pct": round(estimate, 1),
+            "energy_range": energy_range,
+            "energy_best_pct": energy_range["best"]["mission_energy_pct"],
+            "energy_expected_pct": energy_range["expected"]["mission_energy_pct"],
+            "energy_worst_pct": energy_range["worst"]["mission_energy_pct"],
+            "worst_case_landing_battery_pct": energy_range["worst_case_landing_battery_pct"],
+            "cold_weather": cold,
+            "air_temp_c": cold["air_temp_c"],
+            "wind_direction": wind_direction,
+            "outbound_wind_mps": round(out_wind, 1),
+            "return_wind_mps": round(ret_wind, 1),
+            "outbound_headwind_mps": round(out_wind, 1),
+            "return_headwind_mps": round(ret_wind, 1),
             "events": events,
             "nav_log": nav_log,
             "warnings": warnings,
@@ -529,7 +826,7 @@ def _run_flight(
         """Record one explicit return-to-home or land-in-place decision."""
         nonlocal failsafe_decision
         needed = _failsafe_return_energy(
-            plan, wind_mps, position=position, altitude_m=altitude_m
+            plan, ret_wind, position=position, altitude_m=altitude_m
         )
         landing_battery = battery - needed
         if forced_land:
@@ -566,34 +863,45 @@ def _run_flight(
         }
         return failsafe_decision
 
-    if wind_mps > float(plan["wind_limit_mps"]) or gust_mps > float(plan["gust_limit_mps"]):
+    max_measured_wind = max(abs(out_wind), abs(ret_wind), abs(float(wind_mps)))
+    if max_measured_wind > float(plan["wind_limit_mps"]) or gust_mps > float(plan["gust_limit_mps"]):
         add_event(
             "preflight",
             "no_go_wind",
-            f"sustained wind {wind_mps:g} m/s and gust {gust_mps:g} m/s exceed the "
+            f"sustained wind {max_measured_wind:g} m/s and gust {gust_mps:g} m/s exceed the "
             f"plan limits of {float(plan['wind_limit_mps']):g} m/s and "
             f"{float(plan['gust_limit_mps']):g} m/s; the simulated flight did not take off",
         )
         return result("no_go_wind", flight_go=False, landed_at="launch", drone_home=True)
 
-    if battery_pct <= low_threshold:
+    if battery <= low_threshold:
         add_event(
             "preflight",
             "no_go_battery",
-            f"battery {battery_pct:.1f}% is at or below the low-battery failsafe "
+            f"battery {battery:.1f}% is at or below the low-battery failsafe "
             f"threshold of {low_threshold:.1f}%; the simulated flight did not take off",
         )
         return result("no_go_battery", flight_go=False, landed_at="launch", drone_home=True)
 
-    if battery_pct - estimate <= low_threshold + 1e-9:
+    if battery - estimate <= low_threshold + 1e-9:
         add_event(
             "preflight",
             "no_go_battery",
-            f"battery {battery_pct:.1f}% does not cover the estimated {estimate:.1f}% "
+            f"battery {battery:.1f}% does not cover the estimated {estimate:.1f}% "
             f"mission use and still finish above the {low_threshold:.1f}% low-battery "
             "failsafe threshold; the simulated flight did not take off",
         )
         return result("no_go_battery", flight_go=False, landed_at="launch", drone_home=True)
+
+    if energy_range["worst_case_below_reserve"]:
+        worst_landing = float(energy_range["worst_case_landing_battery_pct"])
+        warning = (
+            f"worst-case return would land with {worst_landing:.1f}% battery, below "
+            f"the {reserve:.1f}% reserve; the simulated flight did not take off"
+        )
+        warnings.append(warning)
+        add_event("preflight", "no_go_worst_case", warning)
+        return result("no_go_worst_case", flight_go=False, landed_at="launch", drone_home=True)
 
     def land_now(
         phase: str,
@@ -650,9 +958,9 @@ def _run_flight(
             add_event("failsafe", "failsafe_land", detail)
             return land_now("land", altitude_m, position, "failsafe_landed", "auto-land finished")
         needed = _failsafe_return_energy(
-            plan, wind_mps, position=position, altitude_m=altitude_m
+            plan, ret_wind, position=position, altitude_m=altitude_m
         )
-        clock += _failsafe_return_time(plan, wind_mps, position)
+        clock += _failsafe_return_time(plan, ret_wind, position)
         battery -= needed
         nav_log.append(
             {
@@ -783,8 +1091,8 @@ def _run_flight(
     mode = nav_for("outbound", cruise_alt, distance)
     if not mode:
         return no_nav("outbound", cruise_alt, "home_air")
-    battery -= _cruise_energy(distance, wind_mps)
-    clock += _cruise_time(distance, speed, wind_mps)
+    battery -= _cruise_energy(distance, out_wind)
+    clock += _cruise_time(distance, speed, out_wind)
     add_event("outbound", "outbound_cruise", f"{distance:g} m at {speed:g} m/s using {mode}")
 
     # Descend to the release or pickup height over the tree or mast.
@@ -813,6 +1121,11 @@ def _run_flight(
             f"simulated release of the {plan['radio']} node at the {plan['structure']} top "
             f"using {mode} for station keeping",
         )
+        if drop_zone is None:
+            warnings.append(
+                "no drop zone and ground clearance record was found for this site; "
+                "record one with drop-zone before any real release"
+            )
     else:
         picked_up = True
         add_event(
@@ -832,8 +1145,8 @@ def _run_flight(
     battery -= _vertical_energy(site_alt, cruise_alt)
     clock += abs(site_alt - cruise_alt) / climb_speed
     add_event("return", "climb_out", f"climbed to {cruise_alt:g} m for the return leg")
-    battery -= _cruise_energy(distance, wind_mps)
-    clock += _cruise_time(distance, speed, wind_mps)
+    battery -= _cruise_energy(distance, ret_wind)
+    clock += _cruise_time(distance, speed, ret_wind)
     add_event("return", "return_cruise", f"{distance:g} m back to launch using {mode}")
 
     # Land at launch.
@@ -868,6 +1181,9 @@ class DroneRepeaterSimulator:
             "checkins": [],
             "markers": [],
             "launch_gate": {"deploy": None, "retrieve": None},
+            "weather": None,
+            "surveys": [],
+            "drop_zones": [],
         }
 
     def _load(self) -> Dict[str, Any]:
@@ -898,6 +1214,18 @@ class DroneRepeaterSimulator:
                     "again."
                 )
         markers = rows(state, "markers") if "markers" in state else []
+        weather_raw = state.get("weather")
+        if weather_raw is None:
+            weather = None
+        elif isinstance(weather_raw, Mapping):
+            weather = dict(weather_raw)
+        else:
+            raise DroneRepeaterError(
+                "the saved state file has a malformed weather object. OffGrid left "
+                "it unchanged. Inspect or move it before trying again."
+            )
+        surveys = rows(state, "surveys") if "surveys" in state else []
+        drop_zones = rows(state, "drop_zones") if "drop_zones" in state else []
         return {
             "version": SCHEMA_VERSION,
             "plans": rows(state, "plans"),
@@ -905,6 +1233,9 @@ class DroneRepeaterSimulator:
             "checkins": rows(state, "checkins"),
             "markers": markers,
             "launch_gate": gate,
+            "weather": weather,
+            "surveys": surveys,
+            "drop_zones": drop_zones,
         }
 
     def _save(self, state: Mapping[str, Any]) -> None:
@@ -947,7 +1278,37 @@ class DroneRepeaterSimulator:
         return item
 
     @staticmethod
+    def _redact_run_row(row: Mapping[str, Any]) -> Dict[str, Any]:
+        item = dict(row)
+        item["site_label"] = redact_site_label(item.get("site_label"))
+        item["site_label_redacted"] = True
+        plan = item.get("plan")
+        if isinstance(plan, Mapping):
+            plan_copy = dict(plan)
+            plan_copy["site_label"] = redact_site_label(plan_copy.get("site_label"))
+            plan_copy["site_label_redacted"] = True
+            item["plan"] = plan_copy
+        return item
+
+    @staticmethod
+    def _gate_current(
+        entry: Any, state: Mapping[str, Any], now_seconds: float
+    ) -> bool:
+        if not isinstance(entry, Mapping) or entry.get("human_confirmed") is not True:
+            return False
+        confirmed_seconds = parse_iso_stamp(entry.get("confirmed_at"))
+        if confirmed_seconds is None:
+            return False
+        if now_seconds - confirmed_seconds > LAUNCH_CONFIRM_TTL_SECONDS + 1e-6:
+            return False
+        weather = state.get("weather")
+        current_weather_id = (
+            str(weather.get("id") or "") if isinstance(weather, Mapping) else ""
+        )
+        return str(entry.get("weather_id") or "") == current_weather_id
+
     def _take_launch_confirmation(
+        self,
         state: Dict[str, Any],
         kind: str,
         *,
@@ -961,8 +1322,34 @@ class DroneRepeaterSimulator:
                 "a human launch confirmation is required before a simulated "
                 "flight can launch or move. After a person checks the plan, "
                 "wind, airspace, people and payload, run: offgrid drone-repeater "
-                f"launch-confirm --for {kind} --confirmed yes. Nothing was changed "
-                "and no simulated flight took off."
+                f"launch-confirm --for {kind} with all named preflight checks. "
+                "Nothing was changed and no simulated flight took off."
+            )
+        now_seconds = _clock_seconds(self.clock)
+        confirmed_seconds = parse_iso_stamp(entry.get("confirmed_at"))
+        if (
+            confirmed_seconds is None
+            or now_seconds - confirmed_seconds > LAUNCH_CONFIRM_TTL_SECONDS + 1e-6
+        ):
+            gate[kind] = None
+            self._save(state)
+            raise DroneRepeaterRefused(
+                "the human launch confirmation expired or is stale. A "
+                f"confirmation lasts {LAUNCH_CONFIRM_TTL_SECONDS // 60} minutes. "
+                "Run launch-confirm again after checking the current conditions; "
+                "the stale confirmation was cleared and nothing else changed."
+            )
+        weather = state.get("weather")
+        current_weather_id = (
+            str(weather.get("id") or "") if isinstance(weather, Mapping) else ""
+        )
+        if str(entry.get("weather_id") or "") != current_weather_id:
+            gate[kind] = None
+            self._save(state)
+            raise DroneRepeaterRefused(
+                "new weather or wind data was recorded after this launch "
+                "confirmation. Run launch-confirm again after checking the new "
+                "weather; the old confirmation was cleared and nothing else changed."
             )
         if plan_id and entry.get("plan_id") != plan_id:
             if kind == "retrieve":
@@ -1046,6 +1433,841 @@ class DroneRepeaterSimulator:
             "after a person recovers it"
         )
 
+    # -- measured weather ------------------------------------------------
+    def weather_set(
+        self,
+        *,
+        wind_mps: Any = "",
+        gust_mps: Any = "",
+        air_temp_c: Any = "",
+        note: Any = "",
+    ) -> Dict[str, Any]:
+        if wind_mps in (None, ""):
+            raise DroneRepeaterError("wind is required; pass the measured wind with --wind-mps")
+        wind = round(
+            _number(wind_mps, "wind", minimum=0.0, maximum=MAX_SIM_WIND_MPS), 1
+        )
+        if gust_mps in (None, ""):
+            gust = round(wind + DEFAULT_SIM_GUST_MARGIN_MPS, 1)
+        else:
+            gust = round(
+                _number(gust_mps, "gust", minimum=0.0, maximum=MAX_SIM_GUST_MPS), 1
+            )
+        if gust < wind:
+            raise DroneRepeaterError(
+                f"gust {gust:g} m/s must be at least the sustained wind {wind:g} m/s"
+            )
+        air_temp: Optional[float] = None
+        if air_temp_c not in (None, ""):
+            air_temp = round(
+                _number(air_temp_c, "air temperature", minimum=-60.0, maximum=60.0), 1
+            )
+        clean_note = reject_contact_text(note, "note", DroneRepeaterError, limit=MAX_NOTE)
+        state = self._load()
+        old = state.get("weather") if isinstance(state.get("weather"), Mapping) else None
+        existing = [old.get("id")] if old else []
+        existing += [
+            entry.get("id")
+            for entry in state["launch_gate"].values()
+            if isinstance(entry, Mapping) and entry.get("id")
+        ]
+        record = {
+            "id": new_id("wx", [item for item in existing if item]),
+            "wind_mps": wind,
+            "gust_mps": gust,
+            "air_temp_c": air_temp,
+            "note": clean_note,
+            "recorded_at": self._now(),
+            "measured_by_owner": True,
+        }
+        state["weather"] = record
+        self._save(state)
+        self._log("observation", "Measured weather recorded for drone repeater", f"wind={wind:g} gust={gust:g}")
+        cold = _cold_weather(air_temp)
+        return {
+            "ok": True,
+            "weather": dict(record),
+            "message": (
+                "Measured weather recorded. Any earlier launch confirmation now "
+                "needs a new launch-confirm before a simulated flight can use it."
+            ),
+            "warnings": [cold["warning"]] if cold.get("applied") else [],
+            "simulation_only": True,
+            "real_drone_flown": False,
+            "limits": LIMITS,
+            "privacy_note": PRIVACY_NOTE,
+        }
+
+    # -- drop zone and ground clearance ----------------------------------
+    def drop_zone_set(
+        self,
+        *,
+        site_label: Any = "",
+        canopy_height_m: Any = "",
+        clear_radius_m: Any = "",
+        people_below: Any = "",
+        animals_below: Any = "",
+        power_lines: Any = "",
+        roads: Any = "",
+        water: Any = "",
+        landowner_permission: Any = "",
+    ) -> Dict[str, Any]:
+        canopy = round(
+            _number(
+                canopy_height_m,
+                "canopy height",
+                minimum=0.0,
+                maximum=120.0,
+            ),
+            1,
+        )
+        radius = round(
+            _number(
+                clear_radius_m,
+                "clear drop radius",
+                minimum=0.0,
+                maximum=300.0,
+            ),
+            1,
+        )
+        people = _flag(people_below, "people below")
+        animals = _flag(animals_below, "animals below")
+        lines = _flag(power_lines, "power lines")
+        road = _flag(roads, "roads")
+        wet = _flag(water, "water")
+        permission = _flag(landowner_permission, "landowner permission")
+        reasons: List[str] = []
+        if people:
+            reasons.append("people are below")
+        if animals:
+            reasons.append("animals are below")
+        if lines:
+            reasons.append("power lines are present")
+        if road:
+            reasons.append("a road is present")
+        if wet:
+            reasons.append("water is present")
+        if not permission:
+            reasons.append("landowner permission is not confirmed")
+        if radius < MIN_CLEAR_DROP_RADIUS_M - 1e-9:
+            reasons.append(
+                f"clear drop radius {radius:g} m is smaller than {MIN_CLEAR_DROP_RADIUS_M:g} m"
+            )
+        clear = not reasons
+        state = self._load()
+        plan = self._current_plan(state)
+        explicit_site = reject_contact_text(
+            site_label, "site label", DroneRepeaterError, limit=MAX_NAME
+        ) if site_label not in (None, "") else ""
+        if explicit_site:
+            site = explicit_site
+        elif plan is not None:
+            site = str(plan.get("site_label") or "")
+        else:
+            raise DroneRepeaterRefused(
+                "no active drone repeater plan is saved and no site label was "
+                "given. Run plan-set first or pass the site label."
+            )
+        if len(state["drop_zones"]) >= MAX_DROP_ZONES:
+            raise DroneRepeaterRefused(
+                "drop zone record history is full; no drop zone records were deleted"
+            )
+        record = {
+            "id": new_id(
+                "dz", [item.get("id") for item in state["drop_zones"]]
+            ),
+            "plan_id": str(plan.get("id") or "") if plan else "",
+            "site_label": site,
+            "canopy_height_m": canopy,
+            "clear_radius_m": radius,
+            "people_below": people,
+            "animals_below": animals,
+            "power_lines_present": lines,
+            "road_present": road,
+            "water_present": wet,
+            "landowner_permission": permission,
+            "clear": clear,
+            "not_clear_reasons": reasons,
+            "recorded_at": self._now(),
+            "simulated_only_release_gate": True,
+        }
+        state["drop_zones"].append(record)
+        self._save(state)
+        self._log(
+            "decision",
+            "Drone drop zone and ground clearance recorded",
+            f"clear={clear}",
+            drop_zone_id=record["id"],
+        )
+        warnings = []
+        if not clear:
+            warnings.append(
+                "drop zone is not recorded as clear: " + "; ".join(reasons) + ". A simulated release will be refused until it is recorded clear."
+            )
+        return {
+            "ok": True,
+            "drop_zone": dict(record),
+            "clear": clear,
+            "warnings": warnings,
+            "message": (
+                "Drop zone and ground clearance recorded as clear."
+                if clear
+                else "Drop zone recorded, but it is not clear for release."
+            ),
+            "simulation_only": True,
+            "real_drone_flown": False,
+            "limits": LIMITS,
+            "privacy_note": PRIVACY_NOTE,
+        }
+
+    # -- read-only no-go limits ------------------------------------------
+    def limits(self) -> Dict[str, Any]:
+        """Show safe wind, battery and hover limits for the saved plan only."""
+        state = self._load()
+        plan = dict(self._require_plan(state))
+        low = float(plan["low_battery_pct"])
+        reserve = float(plan["reserve_pct"])
+        battery_ref = DEFAULT_SIM_BATTERY_PCT
+        wind_ref = DEFAULT_SIM_WIND_MPS
+        hover_nominal = float(plan["hover_s"])
+        wind_limit = float(plan["wind_limit_mps"])
+        gust_limit = float(plan["gust_limit_mps"])
+
+        def landing_battery(battery: float, wind: float, hover: float) -> float:
+            energy = _mission_energy(plan, "deploy", wind, wind, hover_s=hover)
+            return battery - energy
+
+        def safe_return(battery: float, wind: float, hover: float) -> bool:
+            if wind > wind_limit + 1e-9:
+                return False
+            if wind + DEFAULT_SIM_GUST_MARGIN_MPS > gust_limit + 1e-9:
+                return False
+            landing = landing_battery(battery, wind, hover)
+            return landing >= reserve - 1e-9 and landing > low + 1e-9
+
+        highest_wind = 0.0
+        steps = int(round(min(wind_limit, MAX_SIM_WIND_MPS) * 10))
+        for index in range(steps + 1):
+            candidate = round(index / 10.0, 1)
+            if safe_return(battery_ref, candidate, hover_nominal):
+                highest_wind = candidate
+        lowest_battery: Optional[float] = None
+        for index in range(0, 201):
+            candidate = round(index / 2.0, 1)
+            if candidate <= low:
+                continue
+            if safe_return(candidate, wind_ref, hover_nominal):
+                lowest_battery = candidate
+                break
+        longest_hover = 0.0
+        for index in range(0, int(MAX_HOVER_S) + 1):
+            candidate = float(index)
+            if safe_return(battery_ref, wind_ref, candidate):
+                longest_hover = candidate
+        result = {
+            "ok": True,
+            "read_only": True,
+            "writes_state": False,
+            "confirmation_required": False,
+            "confirmation_used": False,
+            "runs_written": False,
+            "plan_id": plan.get("id", ""),
+            "highest_wind_mps": round(highest_wind, 1),
+            "lowest_battery_pct": lowest_battery,
+            "longest_hover_s": round(longest_hover, 1),
+            "limits": {
+                "highest_wind_mps": round(highest_wind, 1),
+                "lowest_battery_pct": lowest_battery,
+                "longest_hover_s": round(longest_hover, 1),
+                "plan_wind_limit_mps": wind_limit,
+                "plan_gust_limit_mps": gust_limit,
+                "plan_low_battery_pct": low,
+                "plan_reserve_pct": reserve,
+            },
+            "basis": (
+                "Saved plan only, using simple simulation arithmetic: reference "
+                f"battery {battery_ref:g}%, reference wind {wind_ref:g} m/s on both "
+                "legs, and a safe return landing above the low-battery threshold "
+                f"({low:g}%) and at or above the {reserve:g}% reserve."
+            ),
+            "message": (
+                "Read-only no-go limits for the saved plan. No run was written, "
+                "no launch confirmation was used and no drone was flown."
+            ),
+            "simulation_only": True,
+            "real_drone_flown": False,
+            "limits_note": LIMITS,
+        }
+        return result
+
+    # -- site survey ------------------------------------------------------
+    def _survey_photo(self, survey_id: str, photo: Any) -> Dict[str, Any]:
+        source = Path(str(photo)).expanduser()
+        if is_link_like(source):
+            raise DroneRepeaterError(
+                "the survey photo must be a real file, not a symbolic link"
+            )
+        if not source.exists() or not source.is_file():
+            raise DroneRepeaterError(f"the survey photo was not found: {source}")
+        suffix = source.suffix.lower()
+        if suffix not in PHOTO_EXTENSIONS:
+            raise DroneRepeaterError(
+                "the survey photo must be one of these types: "
+                + ", ".join(PHOTO_EXTENSIONS)
+            )
+        try:
+            size = source.stat().st_size
+        except OSError as exc:
+            raise DroneRepeaterError(f"the survey photo could not be read: {exc}") from None
+        if size <= 0:
+            raise DroneRepeaterError("the survey photo is empty")
+        if size > MAX_PHOTO_BYTES:
+            raise DroneRepeaterError(
+                f"the survey photo is larger than {MAX_PHOTO_BYTES // (1024 * 1024)} MB"
+            )
+        try:
+            data = source.read_bytes()
+        except OSError as exc:
+            raise DroneRepeaterError(f"the survey photo could not be read: {exc}") from None
+        digest = hashlib.sha256(data).hexdigest()
+        folder = self.root / ".offgrid" / "field" / PHOTO_SUBDIRECTORY
+        for guard in (
+            self.root / ".offgrid",
+            self.root / ".offgrid" / "field",
+            self.root / ".offgrid" / "field" / "drone-repeater",
+            folder,
+        ):
+            if is_link_like(guard):
+                raise DroneRepeaterError("the survey photo folder must not be a symbolic link")
+            if guard.exists() and not guard.is_dir():
+                raise DroneRepeaterError("the survey photo path is not a folder")
+        try:
+            ensure_private_dir(folder)
+        except OSError as exc:
+            raise DroneRepeaterError(
+                f"the survey photo folder could not be made: {exc}"
+            ) from None
+        destination = folder / f"{survey_id}-{digest[:12]}{suffix}"
+        if is_link_like(destination):
+            raise DroneRepeaterError("the survey photo file must not be a symbolic link")
+        if not destination.exists():
+            try:
+                temporary = destination.with_name(destination.name + ".tmp")
+                if is_link_like(temporary):
+                    raise DroneRepeaterError(
+                        "the survey photo file must not be a symbolic link"
+                    )
+                temporary.write_bytes(data)
+                temporary.replace(destination)
+                harden_file(destination)
+            except DroneRepeaterError:
+                raise
+            except OSError as exc:
+                raise DroneRepeaterError(
+                    f"the survey photo could not be saved: {exc}"
+                ) from None
+        relative = destination.relative_to(self.root).as_posix()
+        return {
+            "name": clean(source.name, 160),
+            "path": relative,
+            "sha256": digest,
+            "bytes": len(data),
+            "analyzed_by_offgrid": False,
+        }
+
+    def site_survey(
+        self,
+        site_label: Any,
+        *,
+        structure_health: Any = "",
+        access: Any = "",
+        owner_permission: Any = "",
+        hazards: Any = "",
+        photos: Any = None,
+    ) -> Dict[str, Any]:
+        site = reject_contact_text(
+            site_label, "site label", DroneRepeaterError, limit=MAX_NAME
+        )
+        if not site:
+            raise DroneRepeaterError("site label is required")
+        health = _choice(structure_health, "structure health", SURVEY_HEALTH)
+        clean_access = _text(access, "access", limit=MAX_NOTE)
+        clean_hazards = _text(hazards, "nearby hazards", limit=MAX_NOTE)
+        permission = _choice(
+            owner_permission, "owner permission", ("yes", "no", "unknown")
+        )
+        state = self._load()
+        if len(state["surveys"]) >= MAX_SURVEYS:
+            raise DroneRepeaterRefused(
+                "site survey history is full; no surveys were deleted"
+            )
+        survey_id = new_id("survey", [item.get("id") for item in state["surveys"]])
+        if photos in (None, ""):
+            photo_paths: List[Any] = []
+        elif isinstance(photos, (list, tuple)):
+            photo_paths = list(photos)
+        else:
+            photo_paths = [photos]
+        clean_photos = [
+            self._survey_photo(survey_id, path) for path in photo_paths if str(path).strip()
+        ]
+        warnings: List[str] = []
+        if health == "poor":
+            warnings.append(
+                "tree or mast health is recorded as poor; choose another structure or get expert help"
+            )
+        if permission != "yes":
+            warnings.append(
+                "landowner permission is not confirmed for this site"
+            )
+        survey = {
+            "id": survey_id,
+            "site_label": site,
+            "structure_health": health,
+            "access": clean_access,
+            "owner_permission": permission,
+            "hazards": clean_hazards,
+            "photos": clean_photos,
+            "photo_count": len(clean_photos),
+            "recorded_at": self._now(),
+            "simulated_only": True,
+        }
+        state["surveys"].append(survey)
+        self._save(state)
+        self._log(
+            "decision",
+            "Drone site survey recorded",
+            f"photos={len(clean_photos)}",
+            survey_id=survey_id,
+        )
+        return {
+            "ok": True,
+            "survey": dict(survey),
+            "warnings": warnings,
+            "message": (
+                "Site survey recorded with hashed photo references. OffGrid does "
+                "not analyze photos or replace a site visit by a qualified person."
+            ),
+            "simulation_only": True,
+            "real_drone_flown": False,
+            "limits": LIMITS,
+            "privacy_note": PRIVACY_NOTE,
+        }
+
+    # -- rough mesh range estimate ---------------------------------------
+    def mesh_range(
+        self,
+        *,
+        mount_height_m: Any = "",
+        antenna_height_m: Any = 0.5,
+        tx_power_dbm: Any = 20,
+        node_power_mw: Any = "",
+        radio_preset: Any = "long-fast",
+        terrain_penalty_pct: Any = 20,
+    ) -> Dict[str, Any]:
+        state = self._load()
+        plan = self._current_plan(state)
+        if mount_height_m in (None, ""):
+            mount = round(
+                float(plan.get("mount_height_m")) if plan else DEFAULT_MOUNT_HEIGHT_M, 1
+            )
+        else:
+            mount = round(
+                _number(
+                    mount_height_m,
+                    "mount height",
+                    minimum=MIN_MOUNT_HEIGHT_M,
+                    maximum=MAX_MOUNT_HEIGHT_M,
+                ),
+                1,
+            )
+        antenna_above = round(
+            _number(antenna_height_m, "antenna height", minimum=0.0, maximum=50.0), 1
+        )
+        if node_power_mw not in (None, ""):
+            milliwatts = _number(
+                node_power_mw, "node power", minimum=0.1, maximum=10000.0
+            )
+            tx_dbm = round(10.0 * math.log10(milliwatts), 1)
+        else:
+            tx_dbm = round(
+                _number(tx_power_dbm, "node power", minimum=0.0, maximum=30.0), 1
+            )
+        preset_text = str(radio_preset or "").strip().lower().replace("_", "-")
+        if preset_text not in RADIO_PRESETS:
+            raise DroneRepeaterError(
+                "radio preset must be one of: " + ", ".join(RADIO_PRESETS)
+            )
+        terrain = round(
+            _number(
+                terrain_penalty_pct,
+                "terrain penalty",
+                minimum=0.0,
+                maximum=80.0,
+            ),
+            1,
+        )
+        base_km = RADIO_PRESETS[preset_text]
+        antenna_agl = mount + antenna_above
+        height_factor = max(1.0, antenna_agl / 10.0) ** 0.25
+        power_factor = 2.0 ** ((tx_dbm - 20.0) / 6.0)
+        terrain_factor = max(0.1, 1.0 - terrain / 100.0)
+        range_km = base_km * height_factor * power_factor * terrain_factor
+        range_m = int(round(range_km * 1000.0))
+        warning = (
+            "Rough estimate only, not a coverage promise. Real mesh range changes "
+            "with antenna gain, cable loss, buildings, trees, weather, interference "
+            "and the actual radio settings. Test on site before relying on it."
+        )
+        return {
+            "ok": True,
+            "rough_estimate": True,
+            "coverage_promise": False,
+            "read_only": True,
+            "writes_state": False,
+            "confirmation_used": False,
+            "mount_height_m": mount,
+            "antenna_height_m": antenna_above,
+            "antenna_agl_m": round(antenna_agl, 1),
+            "node_power_dbm": tx_dbm,
+            "node_power_mw": round(10.0 ** (tx_dbm / 10.0), 1),
+            "radio_preset": preset_text,
+            "preset_base_range_km": base_km,
+            "terrain_penalty_pct": terrain,
+            "range_m": range_m,
+            "range_km": round(range_m / 1000.0, 2),
+            "estimate_label": "rough estimate only - not a coverage promise",
+            "warning": warning,
+            "message": warning,
+            "limits": LIMITS,
+            "simulation_only": True,
+            "real_drone_flown": False,
+        }
+
+    # -- privacy and retention review ------------------------------------
+    def privacy_review(self, *, older_than_days: Any = 90) -> Dict[str, Any]:
+        days = _integer(
+            older_than_days, "older-than days", minimum=0, maximum=36500
+        )
+        state = self._load()
+        path = state_file(self.root, STATE_FILENAME)
+        exists = False
+        try:
+            exists = path.is_file()
+        except OSError:
+            exists = False
+        mode = mode_of(path) if exists else None
+        readable: Optional[bool]
+        permission_check = "posix mode bits"
+        if not exists:
+            readable = False
+            permission_check = "no state file yet"
+        elif mode is not None:
+            readable = bool(mode & 0o077)
+        else:
+            permission_check = "windows ACL via icacls"
+            try:
+                result = subprocess.run(
+                    ["icacls", str(path)],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                text = (result.stdout or "").lower()
+                if result.returncode != 0:
+                    readable = None
+                else:
+                    readable = any(
+                        token in text
+                        for token in (
+                            "builtin\\users",
+                            "builtin\\administrators",
+                            "nt authority\\system",
+                            "owner rights",
+                            "everyone",
+                            "authenticated users",
+                            "interactive",
+                            "(i)",
+                        )
+                    )
+            except (OSError, subprocess.SubprocessError, ValueError):
+                readable = None
+                permission_check = "permission check unavailable"
+        now_seconds = _clock_seconds(self.clock)
+        cutoff = now_seconds - days * 86400.0
+        runs = state.get("runs") or []
+        old_runs: List[Dict[str, Any]] = []
+        for row in runs:
+            created = parse_iso_stamp(row.get("created_at"))
+            if created is not None and created <= cutoff:
+                old_runs.append(row)
+        warnings: List[str] = []
+        if exists and readable is True:
+            warnings.append(
+                "the unencrypted state file is readable by other local accounts; "
+                "restrict it to the owner with your operating system permissions"
+            )
+        elif exists and readable is None:
+            warnings.append(
+                "could not verify whether the unencrypted state file is readable "
+                "by other local accounts; check its permissions yourself"
+            )
+        if old_runs:
+            warnings.append(
+                f"{len(old_runs)} run(s) are older than {days} day(s); archive or clear "
+                "them with archive --mode archive|clear --confirmed yes"
+            )
+        runs_summary = [
+            {
+                "id": row.get("id", ""),
+                "kind": row.get("kind", ""),
+                "outcome": row.get("outcome", ""),
+                "created_at": row.get("created_at", ""),
+                "site_label": redact_site_label(row.get("site_label", "")),
+                "site_label_redacted": True,
+            }
+            for row in runs[-20:]
+        ]
+        return {
+            "ok": True,
+            "read_only": True,
+            "writes_state": False,
+            "state_file": str(path),
+            "state_file_relative": f".offgrid/field/{STATE_FILENAME}",
+            "state_file_exists": exists,
+            "encrypted": False,
+            "permission_mode": oct(mode) if mode is not None else None,
+            "permission_check": permission_check,
+            "readable_by_other_local_accounts": readable,
+            "warnings": warnings,
+            "retention": {
+                "older_than_days": days,
+                "run_count": len(runs),
+                "old_run_count": len(old_runs),
+                "old_run_ids": [row.get("id", "") for row in old_runs],
+                "checkin_count": len(state.get("checkins") or []),
+                "plan_count": len(state.get("plans") or []),
+                "archive_file": f".offgrid/field/{ARCHIVE_FILENAME}",
+                "archive_hint": "archive --mode archive|clear --older-than-days N --confirmed yes",
+            },
+            "runs_summary": runs_summary,
+            "message": (
+                "Privacy and retention review finished. The state file is "
+                "unencrypted local JSON; summaries redact site labels."
+            ),
+            "limits": LIMITS,
+            "privacy_note": PRIVACY_NOTE,
+        }
+
+    def archive_runs(
+        self,
+        *,
+        older_than_days: Any = 90,
+        mode: Any = "archive",
+        confirmed: Any = "",
+    ) -> Dict[str, Any]:
+        clean_mode = _choice(mode, "archive mode", ("archive", "clear"))
+        days = _integer(
+            older_than_days, "older-than days", minimum=0, maximum=36500
+        )
+        text = _text(confirmed, "confirmation", limit=20, allow_empty=True).lower()
+        if text not in ("yes", "y", "true", "1"):
+            raise DroneRepeaterRefused(
+                "a person must confirm the retention action before old runs are "
+                "archived or cleared. Pass --confirmed yes; nothing was changed."
+            )
+        state = self._load()
+        now_seconds = _clock_seconds(self.clock)
+        now_text = iso_stamp(now_seconds)
+        cutoff = now_seconds - days * 86400.0
+        selected = []
+        for row in state["runs"]:
+            created = parse_iso_stamp(row.get("created_at"))
+            if created is not None and created <= cutoff:
+                selected.append(row)
+        selected_ids = [str(row.get("id") or "") for row in selected]
+        archive_file = f".offgrid/field/{ARCHIVE_FILENAME}"
+        if clean_mode == "archive" and selected:
+            archive_state = load_strict_state(
+                self.root,
+                ARCHIVE_FILENAME,
+                version=1,
+                error_cls=DroneRepeaterError,
+                make_default=lambda: {"version": 1, "archived": []},
+            )
+            archived_rows = rows(archive_state, "archived")
+            for row in selected:
+                archived_rows.append(
+                    {
+                        "id": row.get("id", ""),
+                        "kind": row.get("kind", ""),
+                        "outcome": row.get("outcome", ""),
+                        "node_status": row.get("node_status", ""),
+                        "released": row.get("released"),
+                        "created_at": row.get("created_at", ""),
+                        "site_label": redact_site_label(row.get("site_label", "")),
+                        "site_label_redacted": True,
+                        "archived_at": now_text,
+                    }
+                )
+            save_state(
+                self.root,
+                ARCHIVE_FILENAME,
+                {"version": 1, "archived": archived_rows},
+                error_cls=DroneRepeaterError,
+            )
+        if selected:
+            state["runs"] = [
+                row for row in state["runs"] if str(row.get("id") or "") not in selected_ids
+            ]
+            state["checkins"] = [
+                row
+                for row in state["checkins"]
+                if str(row.get("run_id") or "") not in selected_ids
+            ]
+            self._save(state)
+        self._log(
+            "action",
+            "Drone repeater retention action finished",
+            f"mode={clean_mode} runs={len(selected)}",
+        )
+        verb = "archived" if clean_mode == "archive" else "cleared"
+        return {
+            "ok": True,
+            "confirmed": True,
+            "mode": clean_mode,
+            "older_than_days": days,
+            "cutoff": iso_stamp(cutoff),
+            "selected_count": len(selected),
+            "archived_count": len(selected) if clean_mode == "archive" else 0,
+            "cleared_count": len(selected) if clean_mode == "clear" else 0,
+            "selected_run_ids": selected_ids,
+            "remaining_run_count": len(state["runs"]),
+            "remaining_checkin_count": len(state["checkins"]),
+            "archive_file": archive_file if clean_mode == "archive" else "",
+            "site_labels_redacted_in_archive": True,
+            "message": (
+                f"{len(selected)} old run(s) {verb}. Open retrieval markers were "
+                "not changed. Site labels in summaries are redacted."
+            ),
+            "simulation_only": True,
+            "real_drone_flown": False,
+            "limits": LIMITS,
+            "privacy_note": PRIVACY_NOTE,
+        }
+
+    # -- read-only alert items for field-alerts --------------------------
+    def alert_items(self) -> List[Dict[str, Any]]:
+        """Return open drone alerts with last-heard age. Read-only."""
+        state = self._load()
+        now_seconds = _clock_seconds(self.clock)
+        runs = state.get("runs") or []
+        runs_by_id = {str(row.get("id") or ""): row for row in runs}
+        markers = state.get("markers") or []
+        open_markers = [row for row in markers if row.get("status") == "open"]
+        resolved_ids = {
+            str(row.get("run_id") or "")
+            for row in markers
+            if row.get("status") != "open"
+        }
+        rows_out: List[Dict[str, Any]] = []
+        for marker in open_markers:
+            run_id = str(marker.get("run_id") or "")
+            ref = runs_by_id.get(run_id) or {}
+            last_heard = ref.get("last_checkin_at") or ref.get("created_at") or marker.get("created_at")
+            fresh = checkin_freshness(last_heard, now_seconds)
+            rows_out.append(
+                {
+                    "source": "drone-repeater",
+                    "level": "warning",
+                    "alert_type": "open_retrieval_marker",
+                    "message": (
+                        "Open retrieval marker for a simulated "
+                        f"{marker.get('kind')} that landed away from launch at "
+                        f"{redact_site_label(marker.get('site_label'))}."
+                    ),
+                    "marker_id": marker.get("id", ""),
+                    "run_id": run_id,
+                    "deploy_run_id": marker.get("deploy_run_id", ""),
+                    "site_label": redact_site_label(marker.get("site_label")),
+                    "kind": marker.get("kind", ""),
+                    "landed_at": marker.get("landed_at", ""),
+                    "node_status": marker.get("node_status", ""),
+                    **fresh,
+                }
+            )
+        for run in runs:
+            if run.get("landed_at") in (None, "", "launch"):
+                continue
+            if run.get("drone_home") is True:
+                continue
+            run_id = str(run.get("id") or "")
+            if run.get("kind") == "deploy" and run_id in resolved_ids:
+                continue
+            last_heard = run.get("last_checkin_at") or run.get("created_at")
+            fresh = checkin_freshness(last_heard, now_seconds)
+            rows_out.append(
+                {
+                    "source": "drone-repeater",
+                    "level": "warning",
+                    "alert_type": "drone_landed_away",
+                    "message": (
+                        "Simulated drone landed away from launch at "
+                        f"{redact_site_label(run.get('site_label'))}; check the "
+                        "retrieval marker and recover it on foot."
+                    ),
+                    "run_id": run_id,
+                    "site_label": redact_site_label(run.get("site_label")),
+                    "kind": run.get("kind", ""),
+                    "landed_at": run.get("landed_at", ""),
+                    "node_status": run.get("node_status", ""),
+                    **fresh,
+                }
+            )
+        for run in runs:
+            if run.get("kind") != "deploy" or run.get("released") is not True:
+                continue
+            status = str(run.get("node_status") or "")
+            if status not in ("deployed", "checked_in", "checkin_missed"):
+                continue
+            last_heard = run.get("last_checkin_at") or run.get("created_at")
+            fresh = checkin_freshness(last_heard, now_seconds)
+            if status == "checkin_missed":
+                rows_out.append(
+                    {
+                        "source": "drone-repeater",
+                        "level": "warning",
+                        "alert_type": "checkin_missed",
+                        "message": (
+                            "Simulated node check-in was missed at "
+                            f"{redact_site_label(run.get('site_label'))}; a missed "
+                            "check-in does not prove the node failed."
+                        ),
+                        "run_id": run.get("id", ""),
+                        "site_label": redact_site_label(run.get("site_label")),
+                        "node_status": status,
+                        **fresh,
+                    }
+                )
+            elif fresh["last_heard_stale"]:
+                rows_out.append(
+                    {
+                        "source": "drone-repeater",
+                        "level": "warning",
+                        "alert_type": "checkin_overdue",
+                        "message": (
+                            "Simulated node check-in is overdue at "
+                            f"{redact_site_label(run.get('site_label'))}; last "
+                            f"heard {fresh['last_heard_display']}."
+                        ),
+                        "run_id": run.get("id", ""),
+                        "site_label": redact_site_label(run.get("site_label")),
+                        "node_status": status,
+                        **fresh,
+                    }
+                )
+        return rows_out
+
     # -- plans -----------------------------------------------------------
     def plan_set(
         self,
@@ -1070,6 +2292,9 @@ class DroneRepeaterSimulator:
         landmarks: Any = DEFAULT_LANDMARKS,
         mesh_relays: Any = DEFAULT_MESH_RELAYS,
         nav_fallbacks: Any = "optical-flow,landmark,mesh",
+        wind_uncertainty_mps: Any = 0,
+        hover_uncertainty_s: Any = 0,
+        battery_uncertainty_pct: Any = 0,
         note: Any = "",
     ) -> Dict[str, Any]:
         site = reject_contact_text(site_label, "site label", DroneRepeaterError, limit=MAX_NAME)
@@ -1230,6 +2455,33 @@ class DroneRepeaterSimulator:
             mesh_relays, "mesh relays", minimum=0, maximum=MAX_MESH_RELAYS
         )
         fallbacks = _fallbacks(nav_fallbacks)
+        wind_unc = round(
+            _number(
+                wind_uncertainty_mps,
+                "wind uncertainty",
+                minimum=0.0,
+                maximum=MAX_WIND_UNCERTAINTY_MPS,
+            ),
+            1,
+        )
+        hover_unc = round(
+            _number(
+                hover_uncertainty_s,
+                "hover uncertainty",
+                minimum=0.0,
+                maximum=MAX_HOVER_UNCERTAINTY_S,
+            ),
+            1,
+        )
+        battery_unc = round(
+            _number(
+                battery_uncertainty_pct,
+                "battery uncertainty",
+                minimum=0.0,
+                maximum=MAX_BATTERY_UNCERTAINTY_PCT,
+            ),
+            1,
+        )
         clean_note = reject_contact_text(
             note, "note", DroneRepeaterError, limit=MAX_NOTE
         )
@@ -1238,6 +2490,23 @@ class DroneRepeaterSimulator:
             cruise, fallbacks, distance, clean_landmarks, clean_relays
         )
         state = self._load()
+        matching_survey = next(
+            (
+                row
+                for row in reversed(state.get("surveys") or [])
+                if row.get("site_label") == site
+            ),
+            None,
+        )
+        survey_id = ""
+        if matching_survey is None:
+            warnings.append(
+                "no site survey is recorded for this site; record tree or mast "
+                "health, access, owner permission, hazards and hashed photos "
+                "with site-survey before flight"
+            )
+        else:
+            survey_id = str(matching_survey.get("id") or "")
         if len(state["plans"]) >= MAX_PLANS:
             raise DroneRepeaterRefused(
                 "plan history is full; no plans were deleted"
@@ -1268,6 +2537,10 @@ class DroneRepeaterSimulator:
             "landmarks": clean_landmarks,
             "mesh_relays": clean_relays,
             "nav_fallbacks": fallbacks,
+            "wind_uncertainty_mps": wind_unc,
+            "hover_uncertainty_s": hover_unc,
+            "battery_uncertainty_pct": battery_unc,
+            "survey_id": survey_id,
             "gps_primary": True,
             "gps_only_navigation": False,
             "note": clean_note,
@@ -1348,9 +2621,17 @@ class DroneRepeaterSimulator:
         battery_pct: Any,
         fault: Any,
         fault_phase: Any,
-    ) -> Tuple[float, float, float, str, str]:
+        wind_direction: Any = "steady",
+        outbound_wind_mps: Any = "",
+        return_wind_mps: Any = "",
+        air_temp_c: Any = "",
+    ) -> Tuple[float, float, float, str, str, float, float, str, Optional[float]]:
+        if wind_mps in (None, ""):
+            wind_value = DEFAULT_SIM_WIND_MPS
+        else:
+            wind_value = wind_mps
         wind = round(
-            _number(wind_mps, "wind", minimum=0.0, maximum=MAX_SIM_WIND_MPS), 1
+            _number(wind_value, "wind", minimum=0.0, maximum=MAX_SIM_WIND_MPS), 1
         )
         if gust_mps in (None, ""):
             gust = round(wind + DEFAULT_SIM_GUST_MARGIN_MPS, 1)
@@ -1367,30 +2648,100 @@ class DroneRepeaterSimulator:
         )
         clean_fault = _choice(fault, "fault", FAULTS)
         clean_phase = _choice(fault_phase, "fault phase", FAULT_PHASES)
-        return wind, gust, battery, clean_fault, clean_phase
+        direction = str(wind_direction or "steady").strip().lower()
+        if direction not in WIND_DIRECTIONS:
+            raise DroneRepeaterError(
+                "wind direction must be one of: " + ", ".join(WIND_DIRECTIONS)
+            )
+        out_wind, ret_wind = _wind_components(
+            wind,
+            direction,
+            outbound_wind_mps=outbound_wind_mps,
+            return_wind_mps=return_wind_mps,
+        )
+        air_temp: Optional[float] = None
+        if air_temp_c not in (None, ""):
+            air_temp = round(
+                _number(air_temp_c, "air temperature", minimum=-60.0, maximum=60.0), 1
+            )
+        return (
+            wind,
+            gust,
+            battery,
+            clean_fault,
+            clean_phase,
+            out_wind,
+            ret_wind,
+            direction,
+            air_temp,
+        )
 
     def simulate(
         self,
         *,
-        wind_mps: Any = DEFAULT_SIM_WIND_MPS,
+        wind_mps: Any = "",
         gust_mps: Any = "",
         battery_pct: Any = DEFAULT_SIM_BATTERY_PCT,
         fault: Any = "none",
         fault_phase: Any = "outbound",
+        wind_direction: Any = "steady",
+        outbound_wind_mps: Any = "",
+        return_wind_mps: Any = "",
+        air_temp_c: Any = "",
     ) -> Dict[str, Any]:
-        wind, gust, battery, clean_fault, clean_phase = self._parsed_flight_inputs(
-            wind_mps=wind_mps,
-            gust_mps=gust_mps,
+        state = self._load()
+        weather = state.get("weather") if isinstance(state.get("weather"), Mapping) else None
+        wind_raw = wind_mps
+        gust_raw = gust_mps
+        air_raw = air_temp_c
+        if wind_raw in (None, "") and weather is not None:
+            wind_raw = weather.get("wind_mps", DEFAULT_SIM_WIND_MPS)
+            if gust_raw in (None, ""):
+                gust_raw = weather.get("gust_mps", "")
+        if air_raw in (None, "") and weather is not None and weather.get("air_temp_c") is not None:
+            air_raw = weather.get("air_temp_c")
+        (
+            wind,
+            gust,
+            battery,
+            clean_fault,
+            clean_phase,
+            out_wind,
+            ret_wind,
+            direction,
+            air_temp,
+        ) = self._parsed_flight_inputs(
+            wind_mps=wind_raw,
+            gust_mps=gust_raw,
             battery_pct=battery_pct,
             fault=fault,
             fault_phase=fault_phase,
+            wind_direction=wind_direction,
+            outbound_wind_mps=outbound_wind_mps,
+            return_wind_mps=return_wind_mps,
+            air_temp_c=air_raw,
         )
-        state = self._load()
         plan = dict(self._require_plan(state))
         fallbacks = _fallbacks(plan.get("nav_fallbacks"))
         plan["nav_fallbacks"] = fallbacks
         if len(state["runs"]) >= MAX_RUNS:
             raise DroneRepeaterRefused("run history is full; no runs were deleted")
+        matching_zones = [
+            row
+            for row in state.get("drop_zones") or []
+            if row.get("site_label") == plan.get("site_label")
+        ]
+        drop_zone = matching_zones[-1] if matching_zones else None
+        if drop_zone is not None and drop_zone.get("clear") is not True:
+            reasons = "; ".join(
+                str(reason) for reason in drop_zone.get("not_clear_reasons") or []
+            )
+            raise DroneRepeaterRefused(
+                "the recorded drop zone and ground clearance is not clear"
+                + (f": {reasons}" if reasons else "")
+                + ". Record a clear drop zone with drop-zone before release; "
+                "nothing was changed and no simulated flight took off."
+            )
         confirmation = self._take_launch_confirmation(
             state, "deploy", plan_id=str(plan.get("id", ""))
         )
@@ -1402,6 +2753,11 @@ class DroneRepeaterSimulator:
             battery_pct=battery,
             fault=clean_fault,
             fault_phase=clean_phase,
+            outbound_wind_mps=out_wind,
+            return_wind_mps=ret_wind,
+            wind_direction=direction,
+            air_temp_c=air_temp,
+            drop_zone=drop_zone,
         )
         run_id = new_id("run", [item.get("id") for item in state["runs"]])
         run = {
@@ -1413,6 +2769,12 @@ class DroneRepeaterSimulator:
             "structure": plan.get("structure", ""),
             "wind_mps": wind,
             "gust_mps": gust,
+            "wind_direction": direction,
+            "outbound_wind_mps": out_wind,
+            "return_wind_mps": ret_wind,
+            "weather_id": str(weather.get("id") or "") if weather else "",
+            "drop_zone_id": str(drop_zone.get("id") or "") if drop_zone else "",
+            "preflight_checks": dict(confirmation.get("checked_items") or {}),
             "battery_start_pct": battery,
             "fault": clean_fault,
             "fault_phase": clean_phase,
@@ -1451,7 +2813,12 @@ class DroneRepeaterSimulator:
             self._mark_run_with_marker(run, marker)
         state["runs"].append(run)
         self._save(state)
-        if run["outcome"] in ("no_go_wind", "no_go_battery", "failsafe_landed"):
+        if run["outcome"] in (
+            "no_go_wind",
+            "no_go_battery",
+            "no_go_worst_case",
+            "failsafe_landed",
+        ):
             self._log(
                 "alert",
                 "Drone repeater simulation needs attention",
@@ -1511,6 +2878,11 @@ class DroneRepeaterSimulator:
             return (
                 "No-go in simulation: battery does not meet the low-battery threshold "
                 "and reserve, so the simulated flight did not take off."
+            )
+        if outcome == "no_go_worst_case":
+            return (
+                "No-go in simulation: the worst-case return lands below the plan "
+                "reserve, so the simulated flight did not take off."
             )
         if outcome == "failsafe_returned":
             return (
@@ -1719,6 +3091,18 @@ class DroneRepeaterSimulator:
                 if number < 0 or not number.is_integer():
                     raise ValueError(key)
                 plan[key] = int(number)
+            for key in (
+                "wind_uncertainty_mps",
+                "hover_uncertainty_s",
+                "battery_uncertainty_pct",
+            ):
+                if key in plan:
+                    number = finite_number(plan.get(key), key, error_cls=ValueError)
+                    if number < 0:
+                        raise ValueError(key)
+                    plan[key] = number
+                else:
+                    plan[key] = 0.0
         except (DroneRepeaterError, TypeError, ValueError, OverflowError):
             raise DroneRepeaterError(malformed) from None
         return plan
@@ -1727,21 +3111,49 @@ class DroneRepeaterSimulator:
         self,
         *,
         run_id: Any = "",
-        wind_mps: Any = DEFAULT_SIM_WIND_MPS,
+        wind_mps: Any = "",
         gust_mps: Any = "",
         battery_pct: Any = DEFAULT_SIM_BATTERY_PCT,
         fault: Any = "none",
         fault_phase: Any = "outbound",
+        wind_direction: Any = "steady",
+        outbound_wind_mps: Any = "",
+        return_wind_mps: Any = "",
+        air_temp_c: Any = "",
     ) -> Dict[str, Any]:
-        wind, gust, battery, clean_fault, clean_phase = self._parsed_flight_inputs(
-            wind_mps=wind_mps,
-            gust_mps=gust_mps,
+        ident = _text(run_id, "run id", limit=80, allow_empty=True)
+        state = self._load()
+        weather = state.get("weather") if isinstance(state.get("weather"), Mapping) else None
+        wind_raw = wind_mps
+        gust_raw = gust_mps
+        air_raw = air_temp_c
+        if wind_raw in (None, "") and weather is not None:
+            wind_raw = weather.get("wind_mps", DEFAULT_SIM_WIND_MPS)
+            if gust_raw in (None, ""):
+                gust_raw = weather.get("gust_mps", "")
+        if air_raw in (None, "") and weather is not None and weather.get("air_temp_c") is not None:
+            air_raw = weather.get("air_temp_c")
+        (
+            wind,
+            gust,
+            battery,
+            clean_fault,
+            clean_phase,
+            out_wind,
+            ret_wind,
+            direction,
+            air_temp,
+        ) = self._parsed_flight_inputs(
+            wind_mps=wind_raw,
+            gust_mps=gust_raw,
             battery_pct=battery_pct,
             fault=fault,
             fault_phase=fault_phase,
+            wind_direction=wind_direction,
+            outbound_wind_mps=outbound_wind_mps,
+            return_wind_mps=return_wind_mps,
+            air_temp_c=air_raw,
         )
-        ident = _text(run_id, "run id", limit=80, allow_empty=True)
-        state = self._load()
         target: Optional[Dict[str, Any]] = None
         if ident:
             target = next(
@@ -1816,6 +3228,11 @@ class DroneRepeaterSimulator:
             battery_pct=battery,
             fault=clean_fault,
             fault_phase=clean_phase,
+            outbound_wind_mps=out_wind,
+            return_wind_mps=ret_wind,
+            wind_direction=direction,
+            air_temp_c=air_temp,
+            drop_zone=None,
         )
         run_id = new_id("run", [item.get("id") for item in state["runs"]])
         run = {
@@ -1828,6 +3245,11 @@ class DroneRepeaterSimulator:
             "structure": plan.get("structure", ""),
             "wind_mps": wind,
             "gust_mps": gust,
+            "wind_direction": direction,
+            "outbound_wind_mps": out_wind,
+            "return_wind_mps": ret_wind,
+            "weather_id": str(weather.get("id") or "") if weather else "",
+            "preflight_checks": dict(confirmation.get("checked_items") or {}),
             "battery_start_pct": battery,
             "fault": clean_fault,
             "fault_phase": clean_phase,
@@ -1882,7 +3304,12 @@ class DroneRepeaterSimulator:
             self._mark_run_with_marker(run, marker)
         state["runs"].append(run)
         self._save(state)
-        if run["outcome"] in ("no_go_wind", "no_go_battery", "failsafe_landed"):
+        if run["outcome"] in (
+            "no_go_wind",
+            "no_go_battery",
+            "no_go_worst_case",
+            "failsafe_landed",
+        ):
             self._log(
                 "alert",
                 "Drone repeater retrieval simulation needs attention",
@@ -1927,14 +3354,31 @@ class DroneRepeaterSimulator:
         flight_kind: Any = "deploy",
         confirmed: Any = "",
         run_id: Any = "",
+        checks: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
         kind = _choice(flight_kind, "launch confirmation kind", LAUNCH_CONFIRM_KINDS)
-        text = _text(confirmed, "confirmation", limit=20, allow_empty=True).lower()
-        if text not in ("yes", "y", "true", "1"):
+        raw_checks = dict(checks or {})
+        checked: Dict[str, bool] = {}
+        missing: List[str] = []
+        for key, dest, label in PREFLIGHT_CHECKS:
+            raw = raw_checks.get(key, raw_checks.get(dest, ""))
+            if raw in (None, ""):
+                checked[key] = False
+                missing.append(label)
+                continue
+            value = _flag(raw, label)
+            checked[key] = value
+            if not value:
+                missing.append(label)
+        if missing:
             raise DroneRepeaterRefused(
-                "a person must confirm the simulated launch and movement. Pass "
-                "--confirmed yes after checking the plan, wind, airspace, people "
-                "and payload; nothing was changed."
+                "a person must confirm each named preflight check before a "
+                "simulated launch: plan and limits, measured wind and gust, "
+                "airspace, people and drop zone, payload and mount secure, battery "
+                "level, and failsafe set. Missing or not confirmed: "
+                + ", ".join(missing)
+                + ". Pass each --check-... option with yes after checking it; "
+                "nothing was changed."
             )
         state = self._load()
         plan = self._require_plan(state)
@@ -1972,17 +3416,37 @@ class DroneRepeaterSimulator:
             conf = row.get("launch_confirmation")
             if isinstance(conf, Mapping):
                 used.append(conf.get("id", ""))
+        now_seconds = _clock_seconds(self.clock)
+        now_text = iso_stamp(now_seconds)
+        expires_at = iso_stamp(now_seconds + LAUNCH_CONFIRM_TTL_SECONDS)
+        weather = state.get("weather") if isinstance(state.get("weather"), Mapping) else None
         entry = {
             "id": new_id("confirm", used),
             "kind": kind,
             "human_confirmed": True,
-            "confirmed_at": self._now(),
+            "confirmed_at": now_text,
+            "expires_at": expires_at,
+            "expires_in_seconds": LAUNCH_CONFIRM_TTL_SECONDS,
             "plan_id": plan_id,
             "active_plan_id": plan.get("id", ""),
             "target_run_id": target_run_id,
+            "weather_id": str(weather.get("id") or "") if weather else "",
+            "weather_snapshot": (
+                {
+                    "wind_mps": weather.get("wind_mps"),
+                    "gust_mps": weather.get("gust_mps"),
+                    "air_temp_c": weather.get("air_temp_c"),
+                }
+                if weather
+                else None
+            ),
+            "checked_items": dict(checked),
+            "checked": [key for key, _dest, _label in PREFLIGHT_CHECKS if checked.get(key)],
             "statement": (
-                "A person confirmed this simulated flight launch and movement "
-                "after checking the plan, wind, airspace, people and payload."
+                "A person confirmed each named preflight check: plan and limits, "
+                "measured wind and gust, airspace, people and drop zone, payload "
+                "and mount secure, battery level, and failsafe set, for this "
+                "simulated flight launch and movement."
             ),
         }
         state["launch_gate"][kind] = entry
@@ -1994,9 +3458,14 @@ class DroneRepeaterSimulator:
             "kind": kind,
             "gate": "ready",
             "applies_to": "one simulated flight attempt",
+            "expires_at": expires_at,
+            "expires_in_seconds": LAUNCH_CONFIRM_TTL_SECONDS,
+            "checked_items": dict(checked),
             "message": (
                 "Human launch confirmation recorded for one simulated flight "
-                "attempt. No real drone or radio was used."
+                f"attempt with all named preflight checks. It expires in "
+                f"{LAUNCH_CONFIRM_TTL_SECONDS // 60} minutes or when new weather "
+                "or wind data is recorded. No real drone or radio was used."
             ),
             "simulation_only": True,
             "real_drone_flown": False,
@@ -2005,12 +3474,18 @@ class DroneRepeaterSimulator:
             "limits": LIMITS,
         }
 
-    def list_markers(self, *, include_all: bool = False) -> List[Dict[str, Any]]:
+    def list_markers(
+        self, *, include_all: bool = False, redact: bool = True
+    ) -> List[Dict[str, Any]]:
         state = self._load()
         out: List[Dict[str, Any]] = []
         for row in state["markers"]:
             if row.get("status") == "open" or include_all:
-                out.append(dict(row))
+                item = dict(row)
+                if redact:
+                    item["site_label"] = redact_site_label(item.get("site_label"))
+                    item["site_label_redacted"] = True
+                out.append(item)
         return out
 
     def resolve_marker(self, marker_id: Any, *, confirmed: Any = "") -> Dict[str, Any]:
@@ -2415,15 +3890,22 @@ class DroneRepeaterSimulator:
         }
 
     # -- read-only views -------------------------------------------------
-    def list_runs(self, *, limit: Any = 50) -> List[Dict[str, Any]]:
+    def list_runs(
+        self, *, limit: Any = 50, redact: bool = True
+    ) -> List[Dict[str, Any]]:
         count = _integer(limit, "limit", minimum=1, maximum=200)
         state = self._load()
-        return [dict(row) for row in state["runs"][-count:]][::-1]
+        out: List[Dict[str, Any]] = []
+        for row in state["runs"][-count:][::-1]:
+            item = self._redact_run_row(row) if redact else dict(row)
+            out.append(item)
+        return out
 
     def status(self) -> Dict[str, Any]:
         state = self._load()
         plan = self._current_plan(state)
         runs = state["runs"]
+        now_seconds = _clock_seconds(self.clock)
         pending = [
             row
             for row in runs
@@ -2431,16 +3913,22 @@ class DroneRepeaterSimulator:
             and row.get("released") is True
             and row.get("node_status") in ("deployed", "checked_in", "checkin_missed")
         ]
-        pending_nodes = [
-            {
-                "run_id": row.get("id", ""),
-                "site_label": row.get("site_label", ""),
-                "radio": row.get("radio", ""),
-                "node_status": row.get("node_status", ""),
-                "deployed_at": row.get("created_at", ""),
-            }
-            for row in pending
-        ]
+        pending_nodes = []
+        for row in pending:
+            last_heard = row.get("last_checkin_at") or row.get("created_at") or ""
+            fresh = checkin_freshness(last_heard, now_seconds)
+            pending_nodes.append(
+                {
+                    "run_id": row.get("id", ""),
+                    "site_label": redact_site_label(row.get("site_label", "")),
+                    "site_label_redacted": True,
+                    "radio": row.get("radio", ""),
+                    "node_status": row.get("node_status", ""),
+                    "deployed_at": row.get("created_at", ""),
+                    "last_checkin_at": row.get("last_checkin_at", ""),
+                    **fresh,
+                }
+            )
         landed_drone = [
             row
             for row in runs
@@ -2449,9 +3937,25 @@ class DroneRepeaterSimulator:
         ]
         hidden_plans = sum(1 for row in state["plans"] if row.get("active") is not True)
         open_markers = [row for row in state["markers"] if row.get("status") == "open"]
+        marker_rows = []
+        for row in open_markers:
+            item = dict(row)
+            item["site_label"] = redact_site_label(item.get("site_label"))
+            item["site_label_redacted"] = True
+            marker_rows.append(item)
         gate = state["launch_gate"]
-        deploy_ready = isinstance(gate.get("deploy"), Mapping)
-        retrieve_ready = isinstance(gate.get("retrieve"), Mapping)
+        deploy_ready = self._gate_current(gate.get("deploy"), state, now_seconds)
+        retrieve_ready = self._gate_current(gate.get("retrieve"), state, now_seconds)
+        latest_run = self._redact_run_row(runs[-1]) if runs else None
+        weather = state.get("weather") if isinstance(state.get("weather"), Mapping) else None
+        surveys = state.get("surveys") or []
+        drop_zones = state.get("drop_zones") or []
+        active_survey_id = str(plan.get("survey_id") or "") if plan else ""
+        matching_zones = [
+            row
+            for row in drop_zones
+            if plan and row.get("site_label") == plan.get("site_label")
+        ]
         return {
             "ok": True,
             "plan": self._with_flags(plan) if plan is not None else None,
@@ -2464,7 +3968,7 @@ class DroneRepeaterSimulator:
             "pending_nodes": pending_nodes,
             "landed_drone_node_count": len(landed_drone),
             "open_marker_count": len(open_markers),
-            "markers": [dict(row) for row in open_markers],
+            "markers": marker_rows,
             "launch_confirmation_ready": deploy_ready,
             "launch_confirmations_ready": {
                 "deploy": deploy_ready,
@@ -2473,10 +3977,19 @@ class DroneRepeaterSimulator:
             "latest_launch_confirmation": (
                 dict(gate["deploy"]) if deploy_ready and gate.get("deploy") else None
             ),
+            "launch_confirmation_ttl_seconds": LAUNCH_CONFIRM_TTL_SECONDS,
+            "weather": dict(weather) if weather else None,
+            "survey_count": len(surveys),
+            "drop_zone_count": len(drop_zones),
+            "active_survey_id": active_survey_id,
+            "has_site_survey": bool(active_survey_id),
+            "has_clear_drop_zone": bool(
+                matching_zones and matching_zones[-1].get("clear") is True
+            ),
             "human_launch_confirmation_required": True,
             "autonomous_flight": False,
             "autonomous_pursuit": False,
-            "latest_run": dict(runs[-1]) if runs else None,
+            "latest_run": latest_run,
             "latest_checkin": dict(state["checkins"][-1]) if state["checkins"] else None,
             "simulation_only": True,
             "real_drone_flown": False,
@@ -2538,7 +4051,9 @@ class DroneRepeaterSimulator:
         for row in data.get("pending_nodes") or []:
             lines.append(
                 f"  node {row.get('run_id')}  site={row.get('site_label')}  "
-                f"radio={row.get('radio')}  status={row.get('node_status')}"
+                f"radio={row.get('radio')}  status={row.get('node_status')}  "
+                f"last heard {row.get('last_heard_display', 'unknown')}  "
+                f"stale={bool(row.get('last_heard_stale'))}"
             )
         if data.get("landed_drone_node_count"):
             lines.append(
@@ -2569,27 +4084,35 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default="status",
         choices=[
             "plan-set",
+            "site-survey",
             "plan-list",
+            "weather",
+            "drop-zone",
+            "launch-confirm",
             "simulate",
             "checkin",
             "retrieve",
-            "launch-confirm",
             "markers",
             "marker-resolve",
-            "part-107",
+            "limits",
+            "range",
             "runs",
             "status",
+            "privacy",
+            "archive",
+            "part-107",
             "safety",
             "sources",
         ],
         help=(
-            "plan-set, plan-list, simulate, checkin, retrieve, launch-confirm, "
-            "markers, marker-resolve, part-107, runs, status, safety or sources"
+            "plan-set, site-survey, plan-list, weather, drop-zone, launch-confirm, "
+            "simulate, checkin, retrieve, markers, marker-resolve, limits, range, "
+            "runs, status, privacy, archive, part-107, safety or sources"
         ),
     )
-    parser.add_argument("value", nargs="?", default="", help="plan-set: site label")
+    parser.add_argument("value", nargs="?", default="", help="plan-set or site-survey: site label")
     parser.add_argument("--structure", default="tree", help="plan-set: tree or mast")
-    parser.add_argument("--mount-height-m", dest="mount_height_m", default="12", help="plan-set: tree top or mast height in metres")
+    parser.add_argument("--mount-height-m", dest="mount_height_m", default="", help="plan-set or range: tree top or mast height in metres")
     parser.add_argument("--distance-m", dest="distance_m", default="300", help="plan-set: horizontal distance from launch in metres")
     parser.add_argument("--geofence-m", dest="geofence_m", default="", help="plan-set: geofence radius around launch in metres (default distance plus 100)")
     parser.add_argument("--radio", default="meshtastic", help="plan-set: meshtastic or meshcore")
@@ -2607,19 +4130,62 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--landmarks", default="3", help="plan-set: known landmarks for landmark fallback (0 to 20)")
     parser.add_argument("--mesh-relays", dest="mesh_relays", default="2", help="plan-set: known mesh relays for mesh fallback (0 to 20)")
     parser.add_argument("--nav-fallbacks", dest="nav_fallbacks", default="optical-flow,landmark,mesh", help="plan-set: comma list of non-GPS fallbacks (optical-flow, landmark, mesh)")
-    parser.add_argument("--wind-mps", dest="wind_mps", default="3", help="simulate or retrieve: sustained wind in metres per second")
-    parser.add_argument("--gust-mps", dest="gust_mps", default="", help="simulate or retrieve: gust in metres per second (default wind plus 2)")
+    parser.add_argument("--wind-uncertainty-mps", dest="wind_uncertainty_mps", default="0", help="plan-set: owner-set wind uncertainty range in metres per second")
+    parser.add_argument("--hover-uncertainty-s", dest="hover_uncertainty_s", default="0", help="plan-set: owner-set hover time uncertainty range in seconds")
+    parser.add_argument("--battery-uncertainty-pct", dest="battery_uncertainty_pct", default="0", help="plan-set: owner-set battery uncertainty range in percent")
+    parser.add_argument("--wind-mps", dest="wind_mps", default="", help="weather, simulate or retrieve: sustained wind in metres per second (default saved weather or 3)")
+    parser.add_argument("--gust-mps", dest="gust_mps", default="", help="weather, simulate or retrieve: gust in metres per second (default wind plus 2)")
+    parser.add_argument("--wind-direction", dest="wind_direction", default="steady", help="simulate or retrieve: steady, headwind, tailwind or crosswind relative to outbound")
+    parser.add_argument("--outbound-wind-mps", dest="outbound_wind_mps", default="", help="simulate or retrieve: measured outbound leg headwind in metres per second")
+    parser.add_argument("--return-wind-mps", dest="return_wind_mps", default="", help="simulate or retrieve: measured return leg headwind in metres per second")
+    parser.add_argument("--air-temp-c", dest="air_temp_c", default="", help="weather, simulate or retrieve: air temperature in Celsius (cold battery penalty)")
     parser.add_argument("--battery-pct", dest="battery_pct", default="80", help="simulate or retrieve: starting battery percent")
     parser.add_argument("--fault", default="none", help="simulate or retrieve: none, link-loss, low-battery, gps-loss, gust or geofence")
     parser.add_argument("--fault-phase", dest="fault_phase", default="outbound", help="simulate or retrieve: outbound, site or return")
     parser.add_argument("--heard", default="yes", help="checkin: heard over the simulated mesh, yes or no")
     parser.add_argument("--hops", default="1", help="checkin: simulated mesh hops (1 to 8)")
     parser.add_argument("--run", default="", help="checkin, retrieve or launch-confirm: deployment run id (default latest)")
-    parser.add_argument("--note", default="", help="plan-set or checkin: short note")
+    parser.add_argument("--note", default="", help="plan-set, weather or checkin: short note")
+    parser.add_argument("--canopy-height-m", dest="canopy_height_m", default="", help="drop-zone: canopy height in metres")
+    parser.add_argument("--clear-radius-m", dest="clear_radius_m", default="", help="drop-zone: clear drop radius in metres")
+    parser.add_argument("--people-below", dest="people_below", default="", help="drop-zone: people below, yes or no")
+    parser.add_argument("--animals-below", dest="animals_below", default="", help="drop-zone: animals below, yes or no")
+    parser.add_argument("--power-lines", dest="power_lines", default="", help="drop-zone: power lines present, yes or no")
+    parser.add_argument("--roads", dest="roads", default="", help="drop-zone: road present, yes or no")
+    parser.add_argument("--water", dest="water", default="", help="drop-zone: water present, yes or no")
+    parser.add_argument("--landowner-permission", dest="landowner_permission", default="", help="drop-zone or site-survey: landowner permission, yes or no")
+    parser.add_argument("--structure-health", dest="structure_health", default="", help="site-survey: tree or mast health good, fair, poor or unknown")
+    parser.add_argument("--access", default="", help="site-survey: access description")
+    parser.add_argument("--owner-permission", dest="owner_permission", default="", help="site-survey: owner permission yes, no or unknown")
+    parser.add_argument("--hazards", default="", help="site-survey: nearby hazards description")
+    parser.add_argument("--photo", dest="photos", action="append", default=[], help="site-survey: photo file to hash and copy (repeatable)")
+    parser.add_argument("--antenna-height-m", dest="antenna_height_m", default="0.5", help="range: antenna height above the mount in metres")
+    parser.add_argument("--tx-power-dbm", dest="tx_power_dbm", default="20", help="range: node transmit power in dBm")
+    parser.add_argument("--node-power-mw", dest="node_power_mw", default="", help="range: node transmit power in milliwatts (overrides dBm)")
+    parser.add_argument("--radio-preset", dest="radio_preset", default="long-fast", help="range: short-fast, medium-fast, long-fast or long-slow")
+    parser.add_argument("--terrain-penalty-pct", dest="terrain_penalty_pct", default="20", help="range: rough terrain penalty percent (0 to 80)")
+    parser.add_argument("--older-than-days", dest="older_than_days", default="90", help="privacy or archive: old-run age in days")
+    parser.add_argument("--mode", default="archive", help="archive: archive or clear")
     parser.add_argument("--limit", default="50", help="runs: number of rows (1 to 200)")
     parser.add_argument("--all", dest="include_all", action="store_true", help="plan-list or markers: include hidden or resolved rows")
     parser.add_argument("--marker", default="", help="marker-resolve: retrieval marker id")
-    parser.add_argument("--confirmed", default="", help="launch-confirm or marker-resolve: yes from a person who checked the plan and site")
+    check_aliases = {
+        "check_plan_limits": ["--check-plan-and-limits"],
+        "check_wind_gust": ["--check-measured-wind-and-gust"],
+        "check_payload_mount": ["--check-payload-and-mount", "--check-payload-and-mount-secure"],
+        "check_battery": ["--check-battery-level"],
+        "check_failsafe": ["--check-failsafe-set"],
+    }
+    for _key, _dest, _label in PREFLIGHT_CHECKS:
+        option = "--" + _dest.replace("_", "-")
+        parser.add_argument(
+            option,
+            *check_aliases.get(_dest, []),
+            dest=_dest,
+            default="",
+            help=f"launch-confirm: person checked {_label}, yes or no",
+        )
+    parser.add_argument("--confirmed", default="", help="marker-resolve or archive: yes from a person who confirmed the action")
     parser.add_argument("--for", dest="flight_kind", default="deploy", help="launch-confirm: deploy or retrieve")
     parser.add_argument("--purpose", default="unsure", help="part-107: business, recreational or unsure")
     parser.add_argument("--weight-g", dest="weight_g", default="", help="part-107: all-up weight in grams including node, mount and release hardware")
@@ -2644,17 +4210,170 @@ def _print_events(run: Mapping[str, Any]) -> None:
 
 def handle_cli(args: argparse.Namespace) -> int:
     workspace = Path(getattr(args, "workspace", ".") or ".").expanduser()
-    workspace.mkdir(parents=True, exist_ok=True)
     as_json = bool(getattr(args, "json", False))
     action = getattr(args, "action", "status") or "status"
+    if action not in (
+        "status",
+        "safety",
+        "sources",
+        "part-107",
+        "limits",
+        "range",
+        "privacy",
+    ):
+        workspace.mkdir(parents=True, exist_ok=True)
     value = str(getattr(args, "value", "") or "").strip()
     sim = DroneRepeaterSimulator(workspace)
     try:
+        if action == "site-survey":
+            result = sim.site_survey(
+                value,
+                structure_health=getattr(args, "structure_health", ""),
+                access=getattr(args, "access", ""),
+                owner_permission=(
+                    getattr(args, "owner_permission", "")
+                    or getattr(args, "landowner_permission", "")
+                ),
+                hazards=getattr(args, "hazards", ""),
+                photos=getattr(args, "photos", None) or [],
+            )
+            if as_json:
+                print_json(result)
+            else:
+                survey = result["survey"]
+                print(
+                    f"Site survey {survey['id']}  site={survey['site_label']}  "
+                    f"health={survey['structure_health']}  "
+                    f"owner_permission={survey['owner_permission']}  "
+                    f"photos={survey['photo_count']}"
+                )
+                for warning in result.get("warnings") or []:
+                    print("WARNING: " + str(warning))
+                print(result["message"])
+            return 0
+        if action == "weather":
+            result = sim.weather_set(
+                wind_mps=getattr(args, "wind_mps", ""),
+                gust_mps=getattr(args, "gust_mps", ""),
+                air_temp_c=getattr(args, "air_temp_c", ""),
+                note=getattr(args, "note", ""),
+            )
+            if as_json:
+                print_json(result)
+            else:
+                row = result["weather"]
+                print(result["message"])
+                print(
+                    f"Weather {row['id']}  wind={row['wind_mps']} m/s  "
+                    f"gust={row['gust_mps']} m/s  air_temp_c={row['air_temp_c']}"
+                )
+                for warning in result.get("warnings") or []:
+                    print("WARNING: " + str(warning))
+            return 0
+        if action == "drop-zone":
+            result = sim.drop_zone_set(
+                site_label=value,
+                canopy_height_m=getattr(args, "canopy_height_m", ""),
+                clear_radius_m=getattr(args, "clear_radius_m", ""),
+                people_below=getattr(args, "people_below", ""),
+                animals_below=getattr(args, "animals_below", ""),
+                power_lines=getattr(args, "power_lines", ""),
+                roads=getattr(args, "roads", ""),
+                water=getattr(args, "water", ""),
+                landowner_permission=(
+                    getattr(args, "landowner_permission", "")
+                    or getattr(args, "owner_permission", "")
+                ),
+            )
+            if as_json:
+                print_json(result)
+            else:
+                row = result["drop_zone"]
+                print(
+                    f"Drop zone {row['id']}  clear={row['clear']}  "
+                    f"radius={row['clear_radius_m']} m  "
+                    f"canopy={row['canopy_height_m']} m"
+                )
+                for warning in result.get("warnings") or []:
+                    print("WARNING: " + str(warning))
+                print(result["message"])
+            return 0
+        if action == "limits":
+            result = sim.limits()
+            if as_json:
+                print_json(result)
+            else:
+                print(
+                    f"No-go limits for plan {result['plan_id']} (read-only): "
+                    f"highest wind {result['highest_wind_mps']} m/s, "
+                    f"lowest battery {result['lowest_battery_pct']}%, "
+                    f"longest hover {result['longest_hover_s']} s"
+                )
+                print(result["basis"])
+                print(result["message"])
+            return 0
+        if action == "range":
+            result = sim.mesh_range(
+                mount_height_m=getattr(args, "mount_height_m", ""),
+                antenna_height_m=getattr(args, "antenna_height_m", "0.5"),
+                tx_power_dbm=getattr(args, "tx_power_dbm", "20"),
+                node_power_mw=getattr(args, "node_power_mw", ""),
+                radio_preset=getattr(args, "radio_preset", "long-fast"),
+                terrain_penalty_pct=getattr(args, "terrain_penalty_pct", "20"),
+            )
+            if as_json:
+                print_json(result)
+            else:
+                print(
+                    f"Rough mesh range estimate: {result['range_m']} m "
+                    f"({result['range_km']} km) at antenna {result['antenna_agl_m']} m AGL, "
+                    f"preset {result['radio_preset']}, {result['node_power_dbm']} dBm, "
+                    f"terrain penalty {result['terrain_penalty_pct']}%"
+                )
+                print(result["message"])
+            return 0
+        if action == "privacy":
+            result = sim.privacy_review(
+                older_than_days=getattr(args, "older_than_days", "90")
+            )
+            if as_json:
+                print_json(result)
+            else:
+                print(result["message"])
+                print(
+                    f"State file: {result['state_file_relative']}  "
+                    f"encrypted={result['encrypted']}  "
+                    f"readable_by_other_local_accounts={result['readable_by_other_local_accounts']}"
+                )
+                retention = result["retention"]
+                print(
+                    f"Runs: {retention['run_count']}  old runs: "
+                    f"{retention['old_run_count']} (older than {retention['older_than_days']} days)"
+                )
+                for warning in result.get("warnings") or []:
+                    print("WARNING: " + str(warning))
+            return 0
+        if action == "archive":
+            result = sim.archive_runs(
+                older_than_days=getattr(args, "older_than_days", "90"),
+                mode=getattr(args, "mode", "archive"),
+                confirmed=getattr(args, "confirmed", ""),
+            )
+            if as_json:
+                print_json(result)
+            else:
+                print(result["message"])
+                print(
+                    f"Mode: {result['mode']}  archived: {result['archived_count']}  "
+                    f"cleared: {result['cleared_count']}  "
+                    f"remaining runs: {result['remaining_run_count']}"
+                )
+            return 0
         if action == "plan-set":
             result = sim.plan_set(
                 value,
                 structure=getattr(args, "structure", "tree"),
-                mount_height_m=getattr(args, "mount_height_m", "12"),
+                mount_height_m=getattr(args, "mount_height_m", "12") or "12",
                 distance_m=getattr(args, "distance_m", "300"),
                 geofence_m=getattr(args, "geofence_m", ""),
                 radio=getattr(args, "radio", "meshtastic"),
@@ -2672,6 +4391,9 @@ def handle_cli(args: argparse.Namespace) -> int:
                 landmarks=getattr(args, "landmarks", "3"),
                 mesh_relays=getattr(args, "mesh_relays", "2"),
                 nav_fallbacks=getattr(args, "nav_fallbacks", "optical-flow,landmark,mesh"),
+                wind_uncertainty_mps=getattr(args, "wind_uncertainty_mps", "0"),
+                hover_uncertainty_s=getattr(args, "hover_uncertainty_s", "0"),
+                battery_uncertainty_pct=getattr(args, "battery_uncertainty_pct", "0"),
                 note=getattr(args, "note", ""),
             )
             if as_json:
@@ -2708,11 +4430,15 @@ def handle_cli(args: argparse.Namespace) -> int:
             return 0
         if action == "simulate":
             result = sim.simulate(
-                wind_mps=getattr(args, "wind_mps", "3"),
+                wind_mps=getattr(args, "wind_mps", ""),
                 gust_mps=getattr(args, "gust_mps", ""),
                 battery_pct=getattr(args, "battery_pct", "80"),
                 fault=getattr(args, "fault", "none"),
                 fault_phase=getattr(args, "fault_phase", "outbound"),
+                wind_direction=getattr(args, "wind_direction", "steady"),
+                outbound_wind_mps=getattr(args, "outbound_wind_mps", ""),
+                return_wind_mps=getattr(args, "return_wind_mps", ""),
+                air_temp_c=getattr(args, "air_temp_c", ""),
             )
             if as_json:
                 print_json(result)
@@ -2755,11 +4481,15 @@ def handle_cli(args: argparse.Namespace) -> int:
         if action == "retrieve":
             result = sim.retrieve(
                 run_id=getattr(args, "run", ""),
-                wind_mps=getattr(args, "wind_mps", "3"),
+                wind_mps=getattr(args, "wind_mps", ""),
                 gust_mps=getattr(args, "gust_mps", ""),
                 battery_pct=getattr(args, "battery_pct", "80"),
                 fault=getattr(args, "fault", "none"),
                 fault_phase=getattr(args, "fault_phase", "outbound"),
+                wind_direction=getattr(args, "wind_direction", "steady"),
+                outbound_wind_mps=getattr(args, "outbound_wind_mps", ""),
+                return_wind_mps=getattr(args, "return_wind_mps", ""),
+                air_temp_c=getattr(args, "air_temp_c", ""),
             )
             if as_json:
                 print_json(result)
@@ -2780,10 +4510,15 @@ def handle_cli(args: argparse.Namespace) -> int:
                 print(result["message"])
             return 0
         if action == "launch-confirm":
+            checks = {
+                key: getattr(args, dest, "")
+                for key, dest, _label in PREFLIGHT_CHECKS
+            }
             result = sim.launch_confirm(
                 flight_kind=getattr(args, "flight_kind", "deploy"),
                 confirmed=getattr(args, "confirmed", ""),
                 run_id=getattr(args, "run", ""),
+                checks=checks,
             )
             if as_json:
                 print_json(result)

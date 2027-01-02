@@ -5,7 +5,9 @@ This view gathers open items that other local tools already saved:
 * open ice and snow load alerts that were not acknowledged;
 * open battery thermal or failure alerts that were not acknowledged;
 * stale road or trail reports;
-* road reports still queued for the mesh or failed by the radio link.
+* road reports still queued for the mesh or failed by the radio link;
+* open drone retrieval markers, simulated drones that landed away from launch,
+  and overdue or missed simulated node check-ins with last-heard age.
 
 It is a viewing aid only.  It does not read sensors, send radio messages,
 acknowledge alerts, change records, use network services or replace the source
@@ -18,7 +20,12 @@ import argparse
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Tuple
 
-from . import field_batterywatch, field_iceload, field_roadreport
+from . import (
+    field_batterywatch,
+    field_dronerepeater,
+    field_iceload,
+    field_roadreport,
+)
 from .field_p5common import (
     clean,
     fail,
@@ -35,21 +42,26 @@ SOURCE_IDS: Tuple[str, ...] = tuple(
         tuple(field_iceload.SOURCE_IDS)
         + tuple(field_batterywatch.SOURCE_IDS)
         + tuple(field_roadreport.SOURCE_IDS)
+        + tuple(field_dronerepeater.SOURCE_IDS)
     )
 )
 
 LIMITS = (
     "This is a local read-only view of records the owner already saved. It is "
-    "not a sensor, alarm, fire watch, road service or emergency service. It "
-    "does not send, acknowledge, clear or change any record. A queued or "
-    "failed road send was not delivered. A stale report may be out of date. "
-    "An empty list does not prove a roof, battery or road is safe. Check the "
-    "source tool, the real conditions and official guidance before decisions."
+    "not a sensor, alarm, fire watch, road service, drone service or emergency "
+    "service. It does not send, acknowledge, clear or change any record. A "
+    "queued or failed road send was not delivered. A stale report or an old "
+    "last-heard time may be out of date. A missed drone check-in does not prove "
+    "the node failed, and a retrieval marker needs a person on foot. An empty "
+    "list does not prove a roof, battery, road or simulated drone is safe. "
+    "Check the source tool, the real conditions and official guidance before "
+    "decisions."
 )
 
 PRIVACY_NOTE = (
-    "Alert names, battery details, road locations and report notes stay on "
-    "this machine. No account, cloud service, telemetry, network request or "
+    "Alert names, battery details, road locations, report notes and drone site "
+    "labels stay on this machine; drone site labels are redacted in this "
+    "summary. No account, cloud service, telemetry, network request or "
     "automatic upload is used."
 )
 
@@ -64,15 +76,19 @@ SAFETY = safety_block(
     recognize=(
         "A critical ice-load alert, a battery alert for heat, swelling, smoke, "
         "hissing or odor, a stale or low-confidence road report, a road send "
-        "marked queued or failed, or a warning that a source file could not "
-        "be read."
+        "marked queued or failed, an open drone retrieval marker, a simulated "
+        "drone that landed away from launch, a missed or overdue simulated node "
+        "check-in with a stale last-heard time, or a warning that a source file "
+        "could not be read."
     ),
     safe_procedure=(
         "Read each open item and open its source tool for the full record and "
         "stop lines. A queued or failed road send means neighbors did not get "
         "it. A stale road report is a prompt to check official road and "
         "weather notices, not proof that a route is safe. Keep people away "
-        "from roof hazards, damaged batteries and unsafe roads. This view "
+        "from roof hazards, damaged batteries and unsafe roads. For a drone "
+        "retrieval marker, recover the simulated drone and node on foot and "
+        "resolve the marker only after a person confirms recovery. This view "
         "never sends, acknowledges or changes anything."
     ),
     stop_and_get_help=(
@@ -276,6 +292,50 @@ class FieldAlerts:
             )
         return rows, sharing, ""
 
+    def _drone_alerts(self) -> Tuple[List[Dict[str, Any]], str]:
+        state_path = (
+            self.root
+            / ".offgrid"
+            / "field"
+            / field_dronerepeater.STATE_FILENAME
+        )
+        try:
+            if not state_path.exists():
+                return [], ""
+        except OSError as exc:
+            return [], clean(str(exc), 200) or "drone-repeater state could not be read"
+        simulator = field_dronerepeater.DroneRepeaterSimulator(
+            self.root, clock=self.clock
+        )
+        try:
+            items = simulator.alert_items()
+        except (
+            field_dronerepeater.DroneRepeaterError,
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+        ) as exc:
+            return [], clean(str(exc), 200) or "drone-repeater alerts could not be read"
+        stop_line = field_dronerepeater.SAFETY["stop_and_get_help"]
+        rows_out: List[Dict[str, Any]] = []
+        for item in items:
+            extra = {
+                key: value
+                for key, value in item.items()
+                if key not in ("source", "level", "message")
+            }
+            rows_out.append(
+                _alert(
+                    source="drone-repeater",
+                    level=item.get("level", "warning"),
+                    message=item.get("message", ""),
+                    stop_and_get_help=stop_line,
+                    **extra,
+                )
+            )
+        return rows_out, ""
+
     def status(self) -> Dict[str, Any]:
         alerts: List[Dict[str, Any]] = []
         errors: List[str] = []
@@ -295,9 +355,16 @@ class FieldAlerts:
                 errors.append("road-report: " + road_error)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             errors.append("road-report: " + (clean(str(exc), 160) or "could not be read"))
+        try:
+            drone_alerts, drone_error = self._drone_alerts()
+            alerts.extend(drone_alerts)
+            if drone_error:
+                errors.append("drone-repeater: " + drone_error)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            errors.append("drone-repeater: " + (clean(str(exc), 160) or "could not be read"))
         order = {"critical": 0, "warning": 1, "info": 2}
         alerts.sort(key=lambda row: (order.get(row.get("level"), 9), row.get("source", ""), row.get("message", "")))
-        by_source = {"ice-load": 0, "battery-watch": 0, "road-report": 0}
+        by_source = {"ice-load": 0, "battery-watch": 0, "road-report": 0, "drone-repeater": 0}
         for row in alerts:
             source = str(row.get("source") or "")
             if source in by_source:

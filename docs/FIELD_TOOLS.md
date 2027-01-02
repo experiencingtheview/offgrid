@@ -2224,7 +2224,7 @@ flight authorization. State is local and unencrypted under `.offgrid/field/`;
 keep the device private.
 
 ```console
-offgrid drone-repeater [plan-set|plan-list|simulate|checkin|retrieve|launch-confirm|markers|marker-resolve|part-107|runs|status|safety|sources]
+offgrid drone-repeater [plan-set|site-survey|plan-list|weather|drop-zone|launch-confirm|simulate|checkin|retrieve|markers|marker-resolve|limits|range|runs|status|privacy|archive|part-107|safety|sources]
 ```
 
 - `plan-set` saves one active plan for a site label: tree or mast, mount height,
@@ -2242,27 +2242,57 @@ gust limit must be above the sustained wind limit; the low-battery threshold
 must be above the reserve. A new plan clears any ready launch confirmation, so
 a person must confirm again. Old plans are kept as hidden markers for
 `plan-list --all`; the plan history caps at 200 and refuses instead of trimming.
-- `launch-confirm --for deploy|retrieve --confirmed yes` records a human
-confirmation for one simulated flight attempt. It refuses without `--confirmed
-yes` from a person who checked the plan, wind, airspace, people and payload.
-For `deploy`, the confirmation is bound to the active plan. For `retrieve`, it
-is bound to the deployment run's plan snapshot: pass `--run DEPLOY_RUN_ID` to
-choose the target, or omit it to use the latest pending deployed node. It
-refuses a confirmation for a different plan snapshot or target run. `simulate`
-and `retrieve` refuse without a fresh matching confirmation; each attempt
-consumes it, including a no-go attempt, a failsafe or a refused full-marker
-attempt, and the run stores the confirmation. No simulated flight can launch
-or move on its own, and the tool never pursues, follows or tracks anyone.
+- `site-survey SITE_LABEL --structure-health good|fair|poor|unknown --access
+TEXT --owner-permission yes|no|unknown --hazards TEXT [--photo FILE]...`
+records tree or mast health, access, owner permission and nearby hazards before
+`plan-set`, copies each JPG, PNG, GIF or WebP photo into private local state,
+records its SHA-256 and does not analyze images. `plan-set` warns when the site
+has no survey.
+- `weather --wind-mps W [--gust-mps G] [--air-temp-c C] [--note TEXT]` records
+owner-measured weather and wind data. `simulate` and `retrieve` use the saved
+weather when `--wind-mps` is omitted. New weather or wind data makes an earlier
+launch confirmation stale. Below 10 C, the simulation applies a labelled
+conservative cold-weather battery penalty and warning, not maker data.
+- `drop-zone --canopy-height-m H --clear-radius-m R --people-below yes|no
+--animals-below yes|no --power-lines yes|no --roads yes|no --water yes|no
+--landowner-permission yes|no` records the drop zone and ground clearance for
+the active plan. A simulated deploy release warns when no record exists and is
+refused when the latest record is not clear.
+- `launch-confirm --for deploy|retrieve` records a human confirmation for one
+simulated flight attempt. It refuses without all seven named preflight checks:
+`--check-plan-limits yes`, `--check-wind-gust yes`, `--check-airspace yes`,
+`--check-people-drop-zone yes`, `--check-payload-mount yes`,
+`--check-battery yes` and `--check-failsafe yes`. The single `--confirmed yes`
+shorthand is not accepted for launch confirmation. Confirmations expire after
+15 minutes and become stale when new weather or wind data is recorded; stale
+confirmations are refused clearly and must be recorded again. For `deploy`,
+the confirmation is bound to the active plan. For `retrieve`, it is bound to
+the deployment run's plan snapshot: pass `--run DEPLOY_RUN_ID` to choose the
+target, or omit it to use the latest pending deployed node. It refuses a
+confirmation for a different plan snapshot, target run or weather record.
+`simulate` and `retrieve` refuse without a fresh matching confirmation; each
+attempt consumes it, including a no-go attempt, a failsafe or a refused
+full-marker attempt, and the run stores the confirmation and its checked items.
+No simulated flight can launch or move on its own, and the tool never pursues,
+follows or tracks anyone.
 - `simulate` runs a deployment after the human launch gate: takeoff, outbound
 cruise, descent to the site, station-keeping hover, release, return and landing.
-`--wind-mps` and
-`--gust-mps` set the weather. The simulation refuses to take off when wind or
-gust is above the plan limits (`no_go_wind`), or when battery is at or below
-the low-battery failsafe threshold or cannot finish the estimated mission
-above that threshold (`no_go_battery`). Each run records battery start and end,
-duration, events, the navigation mode per leg, warnings, `simulated: true`,
-`real_drone_flown: false` and `real_radio_used: false`. Runs cap at 500 and
-refuse instead of trimming.
+`--wind-mps` and `--gust-mps` set the weather, or the saved measured weather is
+used. `--wind-direction steady|headwind|tailwind|crosswind` sets one wind
+relative to the outbound flight path, and `--outbound-wind-mps` or
+`--return-wind-mps` set each leg separately; return energy and failsafe return
+use the return-leg headwind. `plan-set` also accepts owner-set
+`--wind-uncertainty-mps`, `--hover-uncertainty-s` and
+`--battery-uncertainty-pct`; each run reports best, expected and worst mission
+and return energy and refuses takeoff (`no_go_worst_case`) when the worst-case
+return lands below the reserve. `--air-temp-c` applies the labelled cold
+battery penalty. The simulation refuses to take off when wind or gust is above
+the plan limits (`no_go_wind`), or when battery is at or below the low-battery
+failsafe threshold or cannot finish the estimated mission above that threshold
+(`no_go_battery`). Each run records battery start and end, duration, events,
+the navigation mode per leg, energy range, cold-weather penalty, checked
+preflight items, warnings, `simulated: true`, `real_drone_flown: false` and
+`real_radio_used: false`. Runs cap at 500 and refuse instead of trimming.
 - `--fault` and `--fault-phase` inject one fault at the start of `outbound`
 (after takeoff), `site` (after arrival, before release or pickup) or `return`
 (at the site after release or pickup). `link-loss` waits the plan timeout,
@@ -2332,10 +2362,24 @@ airspace authorization, operations over people, night anti-collision lighting,
 the 14 CFR 107.23(b) rule against dropping an object in a manner that creates
 an undue hazard, the hazardous-material limit and the external-load weight and
 security rules. It never writes state or claims a flight is approved.
+- `limits` is a read-only no-go check for the saved plan: it shows the highest
+wind, lowest battery and longest hover that still allow a safe return under the
+simulation rules. It writes no run, needs no confirmation and does not change
+state. `range` gives a rough mesh range estimate from mount height, antenna
+height, node power, radio preset and terrain penalty; it is labelled a rough
+estimate, not a coverage promise. `runs`, `markers` and `status` summaries
+redact site labels.
+- `privacy` reviews the unencrypted local state file, warns when it is readable
+by other local accounts, counts old runs and shows redacted run summaries.
+`archive --older-than-days N --mode archive|clear --confirmed yes` archives old
+runs to private `drone-repeater-archive.json` with redacted site labels or
+clears them after explicit confirmation. `offgrid field-alerts` also shows open
+drone retrieval markers, simulated drones that landed away from launch and
+overdue or missed check-ins with last-heard age and stale flag (a last-heard time older than 24 hours is stale and overdue).
 - `runs` lists recent simulation runs, newest first, up to `--limit`. `status`
 shows the active plan, pending simulated nodes, the count of nodes with a
 simulated drone that landed away from launch, open retrieval markers and ready
-launch confirmations, counts and honest flags: `simulation_only: true`,
+launch confirmations, last-heard age and stale flags, and honest flags: `simulation_only: true`,
 `real_drone_flown: false`, `drone_owned: false`, `hardware_control: false`,
 `network_used: false`, `real_radio_used: false`, `gps_required: false`,
 `gps_only_navigation_allowed: false`, `human_launch_confirmation_required: true`,
@@ -2348,8 +2392,10 @@ round (FAA Part 107 regulations, FAA drone registration and 14 CFR 107.23 from
 eCFR). The tool does not replace a tested aircraft preflight checklist, the
 aircraft maker's limits, FAA rules, local radio rules or emergency services.
 
-Each action writes to the local action log without site labels, plan notes or
-check-in notes. Tests in `tests/test_field_drone_repeater.py` cover
+The Field checklists and printable packets include `drone_repeater_flight`
+with launch, release, check-in and retrieval steps, stop lines and a Part 107
+quick list. Each action writes to the local action log without site labels,
+plan notes or check-in notes. Tests in `tests/test_field_drone_repeater.py` cover
 registration, help and docs action lists, no-network imports, official
 sources, the safety block, corrupt, wrong-version and malformed state
 preservation, plan validation, GPS-only refusal, nominal deploy, check-in and
