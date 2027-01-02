@@ -872,6 +872,24 @@ class ModelPeerVoiceCheckTests(SelfTestBase):
     def test_voice_helper_ready_not_ready_refused_and_invalid(self):
         secret = "FAKE_VOICE_SECRET_333333"
         env = self.make_env(OFFGRID_STUDIO_KEY=secret)
+        # Local loopback replies can take longer than 0.2 s when the test
+        # runner is under heavy parallel load; do not turn a slow reply into
+        # the "not running" skip result.  Extend the timeout only for the
+        # voice health request so the closed-port checks stay fast.
+        voice_timeout = 10.0
+
+        def open_url_for(port, *, refuse=False):
+            target = "http://127.0.0.1:%d/health" % port
+
+            def open_url(url, timeout, headers):
+                if url == target:
+                    if refuse:
+                        raise ConnectionRefusedError("voice helper is not running")
+                    timeout = max(timeout, voice_timeout)
+                return termux_selftest._http_get(url, timeout, headers)
+
+            return open_url
+
         with local_http(
             {
                 "/health": (
@@ -884,7 +902,9 @@ class ModelPeerVoiceCheckTests(SelfTestBase):
                 )
             }
         ) as port:
-            report = self.run_selftest(env, voice_port=port)
+            report = self.run_selftest(
+                env, voice_port=port, open_url=open_url_for(port)
+            )
             item = self.checks(report)["voice_helper"]
             self.assertEqual(item["status"], "pass")
             self.assertIn("sherpa-onnx", item["detail"])
@@ -902,7 +922,9 @@ class ModelPeerVoiceCheckTests(SelfTestBase):
                 )
             }
         ) as port:
-            report = self.run_selftest(env, voice_port=port)
+            report = self.run_selftest(
+                env, voice_port=port, open_url=open_url_for(port)
+            )
             item = self.checks(report)["voice_helper"]
             self.assertEqual(item["status"], "warn")
             self.assertIn("reply speech is not ready", item["detail"])
@@ -917,19 +939,26 @@ class ModelPeerVoiceCheckTests(SelfTestBase):
                 )
             }
         ) as port:
-            report = self.run_selftest(env, voice_port=port)
+            report = self.run_selftest(
+                env, voice_port=port, open_url=open_url_for(port)
+            )
             item = self.checks(report)["voice_helper"]
             self.assertEqual(item["status"], "warn")
             self.assertIn("not ready", item["detail"])
             self.assertNotIn(secret, item["detail"])
 
-        report = self.run_selftest(env, voice_port=closed_port())
+        port = closed_port()
+        report = self.run_selftest(
+            env, voice_port=port, open_url=open_url_for(port, refuse=True)
+        )
         item = self.checks(report)["voice_helper"]
         self.assertEqual(item["status"], "skip")
         self.assertIn("not running", item["detail"])
 
         with local_http({"/health": (200, "not json")}) as port:
-            report = self.run_selftest(env, voice_port=port)
+            report = self.run_selftest(
+                env, voice_port=port, open_url=open_url_for(port)
+            )
             self.assertEqual(self.checks(report)["voice_helper"]["status"], "fail")
 
 
