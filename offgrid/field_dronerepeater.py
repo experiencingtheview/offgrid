@@ -24,48 +24,70 @@ treetop or mast with a drone.  It is a simulation only:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import math
-import re
-import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from .field_dronealerts import (
+    CHECKIN_OVERDUE_SECONDS,
+    alert_items,
+    checkin_freshness,
+)
+from .field_dronecommon import (
+    MAX_NAME,
+    MAX_NOTE,
+    STATE_FILENAME,
+    DroneRepeaterError,
+    DroneRepeaterRefused,
+    choice as _choice,
+    clock_seconds as _clock_seconds,
+    flag as _flag,
+    integer as _integer,
+    log_drone_action,
+    number as _number,
+    save_drone_state,
+    text as _text,
+)
+from .field_droneprivacy import (
+    ARCHIVE_FILENAME,
+    archive_runs,
+    privacy_review,
+    redact_run_row,
+    redact_site_label,
+)
+from .field_dronesurvey import (
+    MAX_PHOTO_BYTES,
+    MAX_SURVEYS,
+    PHOTO_EXTENSIONS,
+    PHOTO_SUBDIRECTORY,
+    SURVEY_HEALTH,
+    record_site_survey,
+    store_survey_photo,
+)
 from .field_p5common import (
     fail,
     finite_number,
-    log_event,
     new_id,
     print_json,
     safety_block,
     safety_lines,
-    save_state,
     stamp,
 )
 from .field_r13common import (
-    clean,
     load_state as load_strict_state,
-    parse_stamp,
     rows,
-    state_file,
 )
 from .field_r8common import reject_contact_text
 from .field_sources import source_records
-from .path_safety import is_link_like
-from .private import ensure_private_dir, harden_file, mode_of
+from .private import mode_of
 from .private_state import iso_stamp, parse_iso_stamp
 
-STATE_FILENAME = "drone-repeater.json"
-ARCHIVE_FILENAME = "drone-repeater-archive.json"
 SCHEMA_VERSION = 1
 MAX_PLANS = 200
 MAX_RUNS = 500
 MAX_CHECKINS = 2000
 MAX_MARKERS = 500
-MAX_SURVEYS = 200
 MAX_DROP_ZONES = 200
-MAX_NAME = 120
-MAX_NOTE = 400
 MAX_CHECKIN_NOTE = 300
 
 PREFLIGHT_CHECKS: Tuple[Tuple[str, str, str], ...] = (
@@ -79,17 +101,12 @@ PREFLIGHT_CHECKS: Tuple[Tuple[str, str, str], ...] = (
 )
 LAUNCH_CONFIRM_TTL_SECONDS = 15 * 60
 WIND_DIRECTIONS = ("steady", "headwind", "tailwind", "crosswind")
-SURVEY_HEALTH = ("good", "fair", "poor", "unknown")
 RADIO_PRESETS: Dict[str, float] = {
     "short-fast": 2.0,
     "medium-fast": 5.0,
     "long-fast": 8.0,
     "long-slow": 12.0,
 }
-PHOTO_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp")
-MAX_PHOTO_BYTES = 10 * 1024 * 1024
-PHOTO_SUBDIRECTORY = "drone-repeater/photos"
-CHECKIN_OVERDUE_SECONDS = 24 * 3600
 MIN_CLEAR_DROP_RADIUS_M = 10.0
 COLD_WEATHER_THRESHOLD_C = 10.0
 COLD_WEATHER_PENALTY_PER_C_PCT = 0.5
@@ -287,65 +304,6 @@ SAFETY = safety_block(
 )
 
 
-class DroneRepeaterError(ValueError):
-    """A plain-language simulator input or state problem."""
-
-
-class DroneRepeaterRefused(DroneRepeaterError):
-    """An action was refused to keep limits, caps or the simulation honest."""
-
-
-def _text(value: Any, label: str, *, limit: int, allow_empty: bool = False) -> str:
-    try:
-        text = clean(value, limit)
-    except ValueError:
-        raise DroneRepeaterError(
-            f"{label} is too long; the maximum is {limit} characters and nothing was changed"
-        ) from None
-    if not text and not allow_empty:
-        raise DroneRepeaterError(f"{label} is required")
-    return text
-
-
-def _number(value: Any, label: str, *, minimum: float, maximum: float) -> float:
-    parsed = finite_number(value, label, error_cls=DroneRepeaterError)
-    if parsed < minimum or parsed > maximum:
-        raise DroneRepeaterError(
-            f"{label} must be between {minimum:g} and {maximum:g}"
-        )
-    return parsed
-
-
-def _integer(value: Any, label: str, *, minimum: int, maximum: int) -> int:
-    parsed = finite_number(value, label, error_cls=DroneRepeaterError)
-    if not parsed.is_integer():
-        raise DroneRepeaterError(f"{label} must be a whole number")
-    number = int(parsed)
-    if number < minimum or number > maximum:
-        raise DroneRepeaterError(
-            f"{label} must be between {minimum} and {maximum}"
-        )
-    return number
-
-
-def _choice(value: Any, label: str, choices: Sequence[str]) -> str:
-    text = _text(value, label, limit=40).lower()
-    if text not in choices:
-        raise DroneRepeaterError(
-            f"{label} must be one of: " + ", ".join(choices)
-        )
-    return text
-
-
-def _flag(value: Any, label: str) -> bool:
-    text = _text(value, label, limit=20).lower()
-    if text in ("yes", "y", "true", "1"):
-        return True
-    if text in ("no", "n", "false", "0"):
-        return False
-    raise DroneRepeaterError(f"{label} must be yes or no")
-
-
 def _fallbacks(value: Any) -> List[str]:
     """Parse nav fallbacks and refuse a GPS-only navigation design."""
     if isinstance(value, (list, tuple)):
@@ -374,69 +332,6 @@ def _fallbacks(value: Any) -> List[str]:
             "fallback with --nav-fallbacks: optical-flow, landmark or mesh."
         )
     return modes
-
-
-def _clock_seconds(clock: Any = None) -> float:
-    try:
-        value = float(clock()) if callable(clock) else None
-        if value is not None and math.isfinite(value):
-            return value
-    except Exception:  # noqa: BLE001 - keep timing usable if a clock fails
-        pass
-    parsed = parse_iso_stamp(stamp(clock))
-    if parsed is not None:
-        return parsed
-    import time
-
-    return time.time()
-
-
-def _format_age(seconds: int) -> str:
-    if seconds < 60:
-        return "just now"
-    if seconds < 3600:
-        return f"{seconds // 60} min ago"
-    hours = seconds // 3600
-    minutes = (seconds % 3600) // 60
-    return f"{hours} h {minutes} min ago"
-
-
-def checkin_freshness(last_heard_at: Any, now_seconds: float) -> Dict[str, Any]:
-    """Return last-heard age, display text and stale flag for one node."""
-    heard_seconds = parse_iso_stamp(last_heard_at)
-    if heard_seconds is None:
-        return {
-            "last_heard_at": "",
-            "last_heard_age_seconds": None,
-            "last_heard_display": "unknown",
-            "last_heard_stale": True,
-            "stale": True,
-        }
-    age = max(0, int(now_seconds - heard_seconds))
-    stale = age > CHECKIN_OVERDUE_SECONDS
-    display = _format_age(age)
-    if stale:
-        display += " - stale, check the node"
-    return {
-        "last_heard_at": clean(last_heard_at, 40),
-        "last_heard_age_seconds": age,
-        "last_heard_display": display,
-        "last_heard_stale": stale,
-        "stale": stale,
-    }
-
-
-def redact_site_label(value: Any) -> str:
-    """Hide a site label in summaries while keeping rows distinguishable."""
-    text = ""
-    try:
-        text = clean(value, MAX_NAME)
-    except ValueError:
-        text = ""
-    if not text:
-        return ""
-    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:6]
-    return f"redacted-site-{digest}"
 
 
 def _cruise_energy(distance_m: float, wind_mps: float) -> float:
@@ -1239,14 +1134,10 @@ class DroneRepeaterSimulator:
         }
 
     def _save(self, state: Mapping[str, Any]) -> None:
-        save_state(
-            self.root, STATE_FILENAME, dict(state), error_cls=DroneRepeaterError
-        )
+        save_drone_state(self.root, STATE_FILENAME, state)
 
     def _log(self, category: str, title: str, detail: str = "", **meta: Any) -> None:
-        log_event(
-            self.root, category, "drone-repeater", title, detail, at=self._now(), **meta
-        )
+        log_drone_action(self.root, self.clock, category, title, detail, **meta)
 
     def sources(self) -> List[Dict[str, str]]:
         return source_records(SOURCE_IDS)
@@ -1279,16 +1170,7 @@ class DroneRepeaterSimulator:
 
     @staticmethod
     def _redact_run_row(row: Mapping[str, Any]) -> Dict[str, Any]:
-        item = dict(row)
-        item["site_label"] = redact_site_label(item.get("site_label"))
-        item["site_label_redacted"] = True
-        plan = item.get("plan")
-        if isinstance(plan, Mapping):
-            plan_copy = dict(plan)
-            plan_copy["site_label"] = redact_site_label(plan_copy.get("site_label"))
-            plan_copy["site_label_redacted"] = True
-            item["plan"] = plan_copy
-        return item
+        return redact_run_row(row)
 
     @staticmethod
     def _gate_current(
@@ -1702,78 +1584,7 @@ class DroneRepeaterSimulator:
 
     # -- site survey ------------------------------------------------------
     def _survey_photo(self, survey_id: str, photo: Any) -> Dict[str, Any]:
-        source = Path(str(photo)).expanduser()
-        if is_link_like(source):
-            raise DroneRepeaterError(
-                "the survey photo must be a real file, not a symbolic link"
-            )
-        if not source.exists() or not source.is_file():
-            raise DroneRepeaterError(f"the survey photo was not found: {source}")
-        suffix = source.suffix.lower()
-        if suffix not in PHOTO_EXTENSIONS:
-            raise DroneRepeaterError(
-                "the survey photo must be one of these types: "
-                + ", ".join(PHOTO_EXTENSIONS)
-            )
-        try:
-            size = source.stat().st_size
-        except OSError as exc:
-            raise DroneRepeaterError(f"the survey photo could not be read: {exc}") from None
-        if size <= 0:
-            raise DroneRepeaterError("the survey photo is empty")
-        if size > MAX_PHOTO_BYTES:
-            raise DroneRepeaterError(
-                f"the survey photo is larger than {MAX_PHOTO_BYTES // (1024 * 1024)} MB"
-            )
-        try:
-            data = source.read_bytes()
-        except OSError as exc:
-            raise DroneRepeaterError(f"the survey photo could not be read: {exc}") from None
-        digest = hashlib.sha256(data).hexdigest()
-        folder = self.root / ".offgrid" / "field" / PHOTO_SUBDIRECTORY
-        for guard in (
-            self.root / ".offgrid",
-            self.root / ".offgrid" / "field",
-            self.root / ".offgrid" / "field" / "drone-repeater",
-            folder,
-        ):
-            if is_link_like(guard):
-                raise DroneRepeaterError("the survey photo folder must not be a symbolic link")
-            if guard.exists() and not guard.is_dir():
-                raise DroneRepeaterError("the survey photo path is not a folder")
-        try:
-            ensure_private_dir(folder)
-        except OSError as exc:
-            raise DroneRepeaterError(
-                f"the survey photo folder could not be made: {exc}"
-            ) from None
-        destination = folder / f"{survey_id}-{digest[:12]}{suffix}"
-        if is_link_like(destination):
-            raise DroneRepeaterError("the survey photo file must not be a symbolic link")
-        if not destination.exists():
-            try:
-                temporary = destination.with_name(destination.name + ".tmp")
-                if is_link_like(temporary):
-                    raise DroneRepeaterError(
-                        "the survey photo file must not be a symbolic link"
-                    )
-                temporary.write_bytes(data)
-                temporary.replace(destination)
-                harden_file(destination)
-            except DroneRepeaterError:
-                raise
-            except OSError as exc:
-                raise DroneRepeaterError(
-                    f"the survey photo could not be saved: {exc}"
-                ) from None
-        relative = destination.relative_to(self.root).as_posix()
-        return {
-            "name": clean(source.name, 160),
-            "path": relative,
-            "sha256": digest,
-            "bytes": len(data),
-            "analyzed_by_offgrid": False,
-        }
+        return store_survey_photo(self.root, survey_id, photo)
 
     def site_survey(
         self,
@@ -1785,74 +1596,19 @@ class DroneRepeaterSimulator:
         hazards: Any = "",
         photos: Any = None,
     ) -> Dict[str, Any]:
-        site = reject_contact_text(
-            site_label, "site label", DroneRepeaterError, limit=MAX_NAME
+        return record_site_survey(
+            self.root,
+            site_label=site_label,
+            structure_health=structure_health,
+            access=access,
+            owner_permission=owner_permission,
+            hazards=hazards,
+            photos=photos,
+            clock=self.clock,
+            load_state=self._load,
+            limits=LIMITS,
+            privacy_note=PRIVACY_NOTE,
         )
-        if not site:
-            raise DroneRepeaterError("site label is required")
-        health = _choice(structure_health, "structure health", SURVEY_HEALTH)
-        clean_access = _text(access, "access", limit=MAX_NOTE)
-        clean_hazards = _text(hazards, "nearby hazards", limit=MAX_NOTE)
-        permission = _choice(
-            owner_permission, "owner permission", ("yes", "no", "unknown")
-        )
-        state = self._load()
-        if len(state["surveys"]) >= MAX_SURVEYS:
-            raise DroneRepeaterRefused(
-                "site survey history is full; no surveys were deleted"
-            )
-        survey_id = new_id("survey", [item.get("id") for item in state["surveys"]])
-        if photos in (None, ""):
-            photo_paths: List[Any] = []
-        elif isinstance(photos, (list, tuple)):
-            photo_paths = list(photos)
-        else:
-            photo_paths = [photos]
-        clean_photos = [
-            self._survey_photo(survey_id, path) for path in photo_paths if str(path).strip()
-        ]
-        warnings: List[str] = []
-        if health == "poor":
-            warnings.append(
-                "tree or mast health is recorded as poor; choose another structure or get expert help"
-            )
-        if permission != "yes":
-            warnings.append(
-                "landowner permission is not confirmed for this site"
-            )
-        survey = {
-            "id": survey_id,
-            "site_label": site,
-            "structure_health": health,
-            "access": clean_access,
-            "owner_permission": permission,
-            "hazards": clean_hazards,
-            "photos": clean_photos,
-            "photo_count": len(clean_photos),
-            "recorded_at": self._now(),
-            "simulated_only": True,
-        }
-        state["surveys"].append(survey)
-        self._save(state)
-        self._log(
-            "decision",
-            "Drone site survey recorded",
-            f"photos={len(clean_photos)}",
-            survey_id=survey_id,
-        )
-        return {
-            "ok": True,
-            "survey": dict(survey),
-            "warnings": warnings,
-            "message": (
-                "Site survey recorded with hashed photo references. OffGrid does "
-                "not analyze photos or replace a site visit by a qualified person."
-            ),
-            "simulation_only": True,
-            "real_drone_flown": False,
-            "limits": LIMITS,
-            "privacy_note": PRIVACY_NOTE,
-        }
 
     # -- rough mesh range estimate ---------------------------------------
     def mesh_range(
@@ -1946,120 +1702,15 @@ class DroneRepeaterSimulator:
 
     # -- privacy and retention review ------------------------------------
     def privacy_review(self, *, older_than_days: Any = 90) -> Dict[str, Any]:
-        days = _integer(
-            older_than_days, "older-than days", minimum=0, maximum=36500
+        return privacy_review(
+            self.root,
+            older_than_days=older_than_days,
+            clock=self.clock,
+            load_state=self._load,
+            mode_of_fn=mode_of,
+            limits=LIMITS,
+            privacy_note=PRIVACY_NOTE,
         )
-        state = self._load()
-        path = state_file(self.root, STATE_FILENAME)
-        exists = False
-        try:
-            exists = path.is_file()
-        except OSError:
-            exists = False
-        mode = mode_of(path) if exists else None
-        readable: Optional[bool]
-        permission_check = "posix mode bits"
-        if not exists:
-            readable = False
-            permission_check = "no state file yet"
-        elif mode is not None:
-            readable = bool(mode & 0o077)
-        else:
-            permission_check = "windows ACL via icacls"
-            try:
-                result = subprocess.run(
-                    ["icacls", str(path)],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=10,
-                )
-                text = (result.stdout or "").lower()
-                if result.returncode != 0:
-                    readable = None
-                else:
-                    readable = any(
-                        token in text
-                        for token in (
-                            "builtin\\users",
-                            "builtin\\administrators",
-                            "nt authority\\system",
-                            "owner rights",
-                            "everyone",
-                            "authenticated users",
-                            "interactive",
-                            "(i)",
-                        )
-                    )
-            except (OSError, subprocess.SubprocessError, ValueError):
-                readable = None
-                permission_check = "permission check unavailable"
-        now_seconds = _clock_seconds(self.clock)
-        cutoff = now_seconds - days * 86400.0
-        runs = state.get("runs") or []
-        old_runs: List[Dict[str, Any]] = []
-        for row in runs:
-            created = parse_iso_stamp(row.get("created_at"))
-            if created is not None and created <= cutoff:
-                old_runs.append(row)
-        warnings: List[str] = []
-        if exists and readable is True:
-            warnings.append(
-                "the unencrypted state file is readable by other local accounts; "
-                "restrict it to the owner with your operating system permissions"
-            )
-        elif exists and readable is None:
-            warnings.append(
-                "could not verify whether the unencrypted state file is readable "
-                "by other local accounts; check its permissions yourself"
-            )
-        if old_runs:
-            warnings.append(
-                f"{len(old_runs)} run(s) are older than {days} day(s); archive or clear "
-                "them with archive --mode archive|clear --confirmed yes"
-            )
-        runs_summary = [
-            {
-                "id": row.get("id", ""),
-                "kind": row.get("kind", ""),
-                "outcome": row.get("outcome", ""),
-                "created_at": row.get("created_at", ""),
-                "site_label": redact_site_label(row.get("site_label", "")),
-                "site_label_redacted": True,
-            }
-            for row in runs[-20:]
-        ]
-        return {
-            "ok": True,
-            "read_only": True,
-            "writes_state": False,
-            "state_file": str(path),
-            "state_file_relative": f".offgrid/field/{STATE_FILENAME}",
-            "state_file_exists": exists,
-            "encrypted": False,
-            "permission_mode": oct(mode) if mode is not None else None,
-            "permission_check": permission_check,
-            "readable_by_other_local_accounts": readable,
-            "warnings": warnings,
-            "retention": {
-                "older_than_days": days,
-                "run_count": len(runs),
-                "old_run_count": len(old_runs),
-                "old_run_ids": [row.get("id", "") for row in old_runs],
-                "checkin_count": len(state.get("checkins") or []),
-                "plan_count": len(state.get("plans") or []),
-                "archive_file": f".offgrid/field/{ARCHIVE_FILENAME}",
-                "archive_hint": "archive --mode archive|clear --older-than-days N --confirmed yes",
-            },
-            "runs_summary": runs_summary,
-            "message": (
-                "Privacy and retention review finished. The state file is "
-                "unencrypted local JSON; summaries redact site labels."
-            ),
-            "limits": LIMITS,
-            "privacy_note": PRIVACY_NOTE,
-        }
 
     def archive_runs(
         self,
@@ -2068,211 +1719,21 @@ class DroneRepeaterSimulator:
         mode: Any = "archive",
         confirmed: Any = "",
     ) -> Dict[str, Any]:
-        clean_mode = _choice(mode, "archive mode", ("archive", "clear"))
-        days = _integer(
-            older_than_days, "older-than days", minimum=0, maximum=36500
+        return archive_runs(
+            self.root,
+            older_than_days=older_than_days,
+            mode=mode,
+            confirmed=confirmed,
+            clock=self.clock,
+            load_state=self._load,
+            limits=LIMITS,
+            privacy_note=PRIVACY_NOTE,
         )
-        text = _text(confirmed, "confirmation", limit=20, allow_empty=True).lower()
-        if text not in ("yes", "y", "true", "1"):
-            raise DroneRepeaterRefused(
-                "a person must confirm the retention action before old runs are "
-                "archived or cleared. Pass --confirmed yes; nothing was changed."
-            )
-        state = self._load()
-        now_seconds = _clock_seconds(self.clock)
-        now_text = iso_stamp(now_seconds)
-        cutoff = now_seconds - days * 86400.0
-        selected = []
-        for row in state["runs"]:
-            created = parse_iso_stamp(row.get("created_at"))
-            if created is not None and created <= cutoff:
-                selected.append(row)
-        selected_ids = [str(row.get("id") or "") for row in selected]
-        archive_file = f".offgrid/field/{ARCHIVE_FILENAME}"
-        if clean_mode == "archive" and selected:
-            archive_state = load_strict_state(
-                self.root,
-                ARCHIVE_FILENAME,
-                version=1,
-                error_cls=DroneRepeaterError,
-                make_default=lambda: {"version": 1, "archived": []},
-            )
-            archived_rows = rows(archive_state, "archived")
-            for row in selected:
-                archived_rows.append(
-                    {
-                        "id": row.get("id", ""),
-                        "kind": row.get("kind", ""),
-                        "outcome": row.get("outcome", ""),
-                        "node_status": row.get("node_status", ""),
-                        "released": row.get("released"),
-                        "created_at": row.get("created_at", ""),
-                        "site_label": redact_site_label(row.get("site_label", "")),
-                        "site_label_redacted": True,
-                        "archived_at": now_text,
-                    }
-                )
-            save_state(
-                self.root,
-                ARCHIVE_FILENAME,
-                {"version": 1, "archived": archived_rows},
-                error_cls=DroneRepeaterError,
-            )
-        if selected:
-            state["runs"] = [
-                row for row in state["runs"] if str(row.get("id") or "") not in selected_ids
-            ]
-            state["checkins"] = [
-                row
-                for row in state["checkins"]
-                if str(row.get("run_id") or "") not in selected_ids
-            ]
-            self._save(state)
-        self._log(
-            "action",
-            "Drone repeater retention action finished",
-            f"mode={clean_mode} runs={len(selected)}",
-        )
-        verb = "archived" if clean_mode == "archive" else "cleared"
-        return {
-            "ok": True,
-            "confirmed": True,
-            "mode": clean_mode,
-            "older_than_days": days,
-            "cutoff": iso_stamp(cutoff),
-            "selected_count": len(selected),
-            "archived_count": len(selected) if clean_mode == "archive" else 0,
-            "cleared_count": len(selected) if clean_mode == "clear" else 0,
-            "selected_run_ids": selected_ids,
-            "remaining_run_count": len(state["runs"]),
-            "remaining_checkin_count": len(state["checkins"]),
-            "archive_file": archive_file if clean_mode == "archive" else "",
-            "site_labels_redacted_in_archive": True,
-            "message": (
-                f"{len(selected)} old run(s) {verb}. Open retrieval markers were "
-                "not changed. Site labels in summaries are redacted."
-            ),
-            "simulation_only": True,
-            "real_drone_flown": False,
-            "limits": LIMITS,
-            "privacy_note": PRIVACY_NOTE,
-        }
 
     # -- read-only alert items for field-alerts --------------------------
     def alert_items(self) -> List[Dict[str, Any]]:
         """Return open drone alerts with last-heard age. Read-only."""
-        state = self._load()
-        now_seconds = _clock_seconds(self.clock)
-        runs = state.get("runs") or []
-        runs_by_id = {str(row.get("id") or ""): row for row in runs}
-        markers = state.get("markers") or []
-        open_markers = [row for row in markers if row.get("status") == "open"]
-        resolved_ids = set()
-        for row in markers:
-            if row.get("status") == "open":
-                continue
-            for key in ("run_id", "deploy_run_id"):
-                value = str(row.get(key) or "")
-                if value:
-                    resolved_ids.add(value)
-        rows_out: List[Dict[str, Any]] = []
-        for marker in open_markers:
-            run_id = str(marker.get("run_id") or "")
-            ref = runs_by_id.get(run_id) or {}
-            last_heard = ref.get("last_checkin_at") or ref.get("created_at") or marker.get("created_at")
-            fresh = checkin_freshness(last_heard, now_seconds)
-            rows_out.append(
-                {
-                    "source": "drone-repeater",
-                    "level": "warning",
-                    "alert_type": "open_retrieval_marker",
-                    "message": (
-                        "Open retrieval marker for a simulated "
-                        f"{marker.get('kind')} that landed away from launch at "
-                        f"{redact_site_label(marker.get('site_label'))}."
-                    ),
-                    "marker_id": marker.get("id", ""),
-                    "run_id": run_id,
-                    "deploy_run_id": marker.get("deploy_run_id", ""),
-                    "site_label": redact_site_label(marker.get("site_label")),
-                    "kind": marker.get("kind", ""),
-                    "landed_at": marker.get("landed_at", ""),
-                    "node_status": marker.get("node_status", ""),
-                    **fresh,
-                }
-            )
-        for run in runs:
-            if run.get("landed_at") in (None, "", "launch"):
-                continue
-            if run.get("drone_home") is True:
-                continue
-            run_id = str(run.get("id") or "")
-            if run_id in resolved_ids:
-                continue
-            last_heard = run.get("last_checkin_at") or run.get("created_at")
-            fresh = checkin_freshness(last_heard, now_seconds)
-            rows_out.append(
-                {
-                    "source": "drone-repeater",
-                    "level": "warning",
-                    "alert_type": "drone_landed_away",
-                    "message": (
-                        "Simulated drone landed away from launch at "
-                        f"{redact_site_label(run.get('site_label'))}; check the "
-                        "retrieval marker and recover it on foot."
-                    ),
-                    "run_id": run_id,
-                    "site_label": redact_site_label(run.get("site_label")),
-                    "kind": run.get("kind", ""),
-                    "landed_at": run.get("landed_at", ""),
-                    "node_status": run.get("node_status", ""),
-                    **fresh,
-                }
-            )
-        for run in runs:
-            if run.get("kind") != "deploy" or run.get("released") is not True:
-                continue
-            status = str(run.get("node_status") or "")
-            if status not in ("deployed", "checked_in", "checkin_missed"):
-                continue
-            last_heard = run.get("last_checkin_at") or run.get("created_at")
-            fresh = checkin_freshness(last_heard, now_seconds)
-            if status == "checkin_missed":
-                rows_out.append(
-                    {
-                        "source": "drone-repeater",
-                        "level": "warning",
-                        "alert_type": "checkin_missed",
-                        "message": (
-                            "Simulated node check-in was missed at "
-                            f"{redact_site_label(run.get('site_label'))}; a missed "
-                            "check-in does not prove the node failed."
-                        ),
-                        "run_id": run.get("id", ""),
-                        "site_label": redact_site_label(run.get("site_label")),
-                        "node_status": status,
-                        "last_checkin_missed_at": run.get("last_checkin_missed_at", ""),
-                        **fresh,
-                    }
-                )
-            elif fresh["last_heard_stale"]:
-                rows_out.append(
-                    {
-                        "source": "drone-repeater",
-                        "level": "warning",
-                        "alert_type": "checkin_overdue",
-                        "message": (
-                            "Simulated node check-in is overdue at "
-                            f"{redact_site_label(run.get('site_label'))}; last "
-                            f"heard {fresh['last_heard_display']}."
-                        ),
-                        "run_id": run.get("id", ""),
-                        "site_label": redact_site_label(run.get("site_label")),
-                        "node_status": status,
-                        **fresh,
-                    }
-                )
-        return rows_out
+        return alert_items(self._load(), clock=self.clock)
 
     # -- plans -----------------------------------------------------------
     def plan_set(
