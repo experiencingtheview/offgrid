@@ -1001,47 +1001,66 @@ class PanicSystem:
             chosen = current["profiles"][0]
         link_paired = self._link_paired()
         mesh = self._mesh_status()
-        deliveries: List[Dict[str, Any]] = [
-            {
-                "target": "Phone companion page (home Wi-Fi)",
-                "channel": "companion_page",
-                "reachable": True,
-                "detail": "Critical alert shown on the local companion page. No cloud account is used.",
-            },
-            {
-                "target": "Encrypted phone link (away from home)",
-                "channel": "companion_link",
-                "reachable": link_paired,
-                "detail": (
-                    "Paired. Panic alerts are queued for the sealed phone link."
-                    if link_paired
-                    else "Not paired. Away-from-home phone alerts are not sent yet."
-                ),
-            },
-            {
-                "target": "Convoy mesh alert (Meshtastic bridge)",
-                "channel": "mesh",
-                "reachable": mesh["ready"],
-                "detail": (
-                    "Ready. Alerts are queued to the local convoy radio bridge. Delivery is not confirmed."
-                    if mesh["ready"]
-                    else "Not ready. Pair a convoy and turn alerts sharing on for mesh fallback."
-                ),
-            },
-        ]
+        action_kinds = {
+            str(item.get("kind") or "")
+            for item in ((chosen or {}).get("actions") or [])
+            if isinstance(item, Mapping)
+        }
+        has_silent = "silent_alert" in action_kinds
+        has_call_text = "call_text" in action_kinds
+        deliveries: List[Dict[str, Any]] = []
+        if has_silent:
+            deliveries.append(
+                {
+                    "target": "Phone companion page (home Wi-Fi)",
+                    "channel": "companion_page",
+                    "reachable": True,
+                    "detail": "Critical alert shown on the local companion page. No cloud account is used.",
+                }
+            )
+            deliveries.append(
+                {
+                    "target": "Encrypted phone link (away from home)",
+                    "channel": "companion_link",
+                    "reachable": link_paired,
+                    "detail": (
+                        "Paired. Panic alerts are queued for the sealed phone link."
+                        if link_paired
+                        else "Not paired. Away-from-home phone alerts are not sent yet."
+                    ),
+                }
+            )
+            deliveries.append(
+                {
+                    "target": "Convoy mesh alert (Meshtastic bridge)",
+                    "channel": "mesh",
+                    "reachable": mesh["ready"],
+                    "detail": (
+                        "Ready. Alerts are queued to the local convoy radio bridge. Delivery is not confirmed."
+                        if mesh["ready"]
+                        else "Not ready. Pair a convoy and turn alerts sharing on for mesh fallback."
+                    ),
+                }
+            )
+        if has_call_text and not has_silent:
+            deliveries.append(
+                {
+                    "target": "Encrypted phone link (away from home)",
+                    "channel": "companion_link",
+                    "reachable": link_paired,
+                    "detail": (
+                        "Paired. Panic alerts are queued for the sealed phone link."
+                        if link_paired
+                        else "Not paired. Away-from-home phone alerts are not sent yet."
+                    ),
+                }
+            )
         for contact in current.get("contacts") or []:
             name = contact["name"]
             channel = contact["channel"]
-            if channel == "mesh":
-                deliveries.append(
-                    {
-                        "target": name,
-                        "channel": "mesh",
-                        "reachable": mesh["ready"],
-                        "detail": "Alert text queued to the convoy mesh bridge. Delivery is not confirmed.",
-                    }
-                )
-            elif channel == "call_text":
+            if channel == "call_text":
+                if not has_call_text:
+                    continue
                 deliveries.append(
                     {
                         "target": name,
@@ -1055,14 +1074,26 @@ class PanicSystem:
                     }
                 )
             else:
-                deliveries.append(
-                    {
-                        "target": name,
-                        "channel": "companion",
-                        "reachable": True,
-                        "detail": "Alert shown on the phone companion page and sent to the sealed link when paired.",
-                    }
-                )
+                if not has_silent:
+                    continue
+                if channel == "mesh":
+                    deliveries.append(
+                        {
+                            "target": name,
+                            "channel": "mesh",
+                            "reachable": mesh["ready"],
+                            "detail": "Alert text queued to the convoy mesh bridge. Delivery is not confirmed.",
+                        }
+                    )
+                else:
+                    deliveries.append(
+                        {
+                            "target": name,
+                            "channel": "companion",
+                            "reachable": True,
+                            "detail": "Alert shown on the phone companion page and sent to the sealed link when paired.",
+                        }
+                    )
         lines = []
         for item in deliveries:
             state_text = "ready" if item["reachable"] else "not ready"
@@ -1842,6 +1873,27 @@ class PanicSystem:
         active = _active_incident(state)
         if test:
             if active is not None and active.get("mode") != "test":
+                hidden = bool(active.get("appears_canceled"))
+                if hidden:
+                    self._audit(
+                        "trigger_suppressed",
+                        detail="Test mode did not start.",
+                        source="test",
+                        incident_id=active["id"],
+                        test=True,
+                        hidden=True,
+                        meta={"reason": "real_alert_active"},
+                        now=now,
+                    )
+                    self._save(state, now)
+                    return {
+                        "ok": True,
+                        "triggered": False,
+                        "suppressed": True,
+                        "test": True,
+                        "reason": "real_alert_active",
+                        "message": "Test mode did not start.",
+                    }
                 self._audit(
                     "trigger_suppressed",
                     detail="Test mode was not started while a real panic alert is active.",
@@ -1877,6 +1929,36 @@ class PanicSystem:
         else:
             if active is not None:
                 hidden = bool(active.get("appears_canceled"))
+                if hidden:
+                    # Outwardly this looks like a canceled alert, so report the
+                    # normal cooldown suppression instead of revealing an alert.
+                    cooldown_seconds = int(state.get("cooldown_seconds") or DEFAULT_COOLDOWN_SECONDS)
+                    last_end = parse_iso_stamp((state.get("cooldown") or {}).get("last_end_at"))
+                    remaining = 0
+                    if last_end is not None:
+                        leftover = cooldown_seconds - (now - last_end)
+                        if leftover > 0:
+                            remaining = int(leftover + 0.999)
+                    self._audit(
+                        "trigger_suppressed",
+                        detail="Panic trigger ignored by the anti-spam cooldown.",
+                        source=chosen_source,
+                        incident_id=active["id"],
+                        hidden=True,
+                        meta={"reason": "cooldown", "remaining": remaining, "long_press": bool(long_press)},
+                        now=now,
+                    )
+                    self._save(state, now)
+                    result = {
+                        "ok": True,
+                        "triggered": False,
+                        "suppressed": True,
+                        "reason": "cooldown",
+                        "message": "The panic trigger was ignored by the anti-spam cooldown.",
+                    }
+                    if remaining > 0:
+                        result["cooldown_remaining"] = remaining
+                    return result
                 self._audit(
                     "trigger_suppressed",
                     detail="Panic trigger ignored because an alert is already active.",
@@ -2186,6 +2268,10 @@ class PanicSystem:
                 active["appears_canceled"] = True
                 active["apparent_canceled_at"] = stamp
                 active["updated_at"] = stamp
+                # Outwardly this is a cancel, so the anti-spam cooldown starts
+                # too.  That keeps later triggers suppressed with the normal
+                # cooldown message instead of revealing that an alert is active.
+                state["cooldown"]["last_end_at"] = stamp
                 self._audit(
                     "duress_cancel",
                     detail="Duress cancel passphrase used. The alert stays active and escalates quietly.",
@@ -2310,7 +2396,7 @@ class PanicSystem:
                 if active.get("mode") == "test":
                     raise PanicError("Stop the test run first, then mark it as a test false alarm.")
                 if active.get("appears_canceled"):
-                    raise PanicError("This alert cannot be marked as a false alarm yet.")
+                    raise PanicError("No panic alert can be marked as a false alarm right now.")
                 if not _verify_secret(passphrase, (state.get("secrets") or {}).get("cancel_passphrase")):
                     raise PanicError(
                         "Cancel the active panic alert with the owner cancel passphrase before marking it as a false alarm."

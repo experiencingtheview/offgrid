@@ -368,12 +368,41 @@ class PanicCancelTests(PanicTestCase):
         self.configure()
         self.system.trigger("hub_button")
         self.system.cancel(DURESS_CANCEL_PASSPHRASE)
-        with self.assertRaises(PanicError):
+        with self.assertRaises(PanicError) as blocked:
             self.system.false_alarm("nope", passphrase=CANCEL_PASSPHRASE)
+        self.assertNotIn("active", str(blocked.exception).lower())
+        self.assertNotIn("alert is", str(blocked.exception).lower())
         self.system.cancel(CANCEL_PASSPHRASE)
         result = self.system.false_alarm("accidental press", passphrase=CANCEL_PASSPHRASE)
         self.assertTrue(result["ok"])
         self.assertFalse(self.system.snapshot(include_hidden=True)["true_active"])
+
+    def test_trigger_is_suppressed_after_duress_cancel_without_leak(self):
+        self.configure()
+        self.system.trigger("hub_button")
+        self.system.cancel(DURESS_CANCEL_PASSPHRASE)
+        result = self.system.trigger("hub_button")
+        self.assertFalse(result["triggered"])
+        self.assertTrue(result["suppressed"])
+        self.assertEqual(result["reason"], "cooldown")
+        self.assertEqual(
+            result["message"],
+            "The panic trigger was ignored by the anti-spam cooldown.",
+        )
+        self.assertIn("cooldown_remaining", result)
+        self.assertNotIn("active", result["message"].lower())
+
+    def test_test_attempt_after_duress_cancel_is_blocked_without_leak(self):
+        self.configure()
+        self.system.trigger("hub_button")
+        self.system.cancel(DURESS_CANCEL_PASSPHRASE)
+        result = self.system.trigger("test", test=True)
+        self.assertFalse(result["triggered"])
+        self.assertTrue(result["suppressed"])
+        self.assertTrue(result["test"])
+        self.assertEqual(result["message"], "Test mode did not start.")
+        self.assertNotIn("active", result["message"].lower())
+        self.assertNotIn("alert", result["message"].lower())
 
 
 class PanicCooldownAndTestTests(PanicTestCase):

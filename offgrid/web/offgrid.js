@@ -1691,6 +1691,31 @@
       if (profileId) panicAction({ action: "set_default_profile", profile_id: profileId });
     });
   }
+  if (panicProfile) {
+    panicProfile.addEventListener("change", () => {
+      const profileId = String(panicProfile.value || "");
+      if (!profileId) return;
+      postJson("/v1/offgrid/panic", { action: "who_alerted", profile_id: profileId })
+        .then((data) => {
+          if (!data || data.ok === false) return;
+          const who = data && typeof data === "object" ? data : {};
+          if (panicWho) {
+            panicWho.innerHTML = (Array.isArray(who.lines) ? who.lines : []).map((line) =>
+              '<li class="offgrid-panic-item">' + escape(line) + "</li>"
+            ).join("") || '<li class="offgrid-panic-item">Open setup below to add trusted contacts.</li>';
+          }
+          if (panicVolunteers) {
+            panicVolunteers.innerHTML = (Array.isArray(who.volunteer_lines) ? who.volunteer_lines : []).map((line) =>
+              '<li class="offgrid-panic-item">' + escape(line) + "</li>"
+            ).join("") || '<li class="offgrid-panic-item">No opt-in volunteers in the Neighbor Skill Map.</li>';
+          }
+          if (panicEmergency) {
+            setText(panicEmergency, who.emergency_note || "OffGrid does not call emergency services automatically.");
+          }
+        })
+        .catch(() => {});
+    });
+  }
   if (panicSaveProfile) {
     panicSaveProfile.addEventListener("click", () => {
       const name = String((panicProfileName && panicProfileName.value) || "").trim();

@@ -471,9 +471,10 @@ const runPanicAction = async (payload) => {
 const bindPanic = () => {
   const trigger = byId("panic-trigger");
   if (trigger) {
-    trigger.addEventListener("click", () =>
-      runPanicAction({ action: "trigger", source: "hub_button", tier: "hub" })
-    );
+    trigger.addEventListener("click", () => {
+      const longPress = Boolean(byId("panic-long-press") && byId("panic-long-press").checked);
+      runPanicAction({ action: "trigger", source: "hub_button", tier: "hub", long_press: longPress });
+    });
   }
   const testButton = byId("panic-test");
   if (testButton) testButton.addEventListener("click", () => runPanicAction({ action: "test", tier: "hub" }));
@@ -500,6 +501,44 @@ const bindPanic = () => {
       const select = byId("panic-profile");
       if (select && select.value) {
         runPanicAction({ action: "set_default_profile", profile_id: select.value });
+      }
+    });
+  }
+  const profileSelect = byId("panic-profile");
+  if (profileSelect) {
+    profileSelect.addEventListener("change", async () => {
+      const profileId = String(profileSelect.value || "");
+      if (!profileId) return;
+      try {
+        const data = await request("/api/panic", {
+          method: "POST",
+          body: { action: "who_alerted", profile_id: profileId }
+        });
+        const who = data && typeof data === "object" ? data : {};
+        const whoList = byId("panic-who");
+        if (whoList) {
+          clearNode(whoList);
+          const lines = Array.isArray(who.lines) ? who.lines : [];
+          lines.forEach((line) => whoList.appendChild(make("li", { text: String(line) })));
+          if (!lines.length) {
+            whoList.appendChild(make("li", { text: "Open panic setup in Studio Home to add contacts." }));
+          }
+        }
+        const volunteersList = byId("panic-volunteers");
+        if (volunteersList) {
+          clearNode(volunteersList);
+          const lines = Array.isArray(who.volunteer_lines) ? who.volunteer_lines : [];
+          lines.forEach((line) => volunteersList.appendChild(make("li", { text: String(line) })));
+          if (!lines.length) {
+            volunteersList.appendChild(make("li", { text: "No opt-in volunteers in the Neighbor Skill Map." }));
+          }
+        }
+        const emergency = byId("panic-emergency");
+        if (emergency) {
+          setText("panic-emergency", who.emergency_note || "OffGrid does not call emergency services automatically.");
+        }
+      } catch (error) {
+        // Keep the last rendered list if the refresh fails.
       }
     });
   }
