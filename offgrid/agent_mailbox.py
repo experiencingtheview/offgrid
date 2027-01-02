@@ -198,20 +198,35 @@ def _spool_file_path(value: Any, channel: str) -> Path:
 
 
 @contextmanager
-def _mailbox_lock(root: Path):
-    """Serialize mailbox state and audit writes within and across processes."""
-    lock_path = Path(root).expanduser() / STATE_DIRECTORY / STATE_LOCK_FILE
+def _locked_file(
+    lock_path: Path,
+    *,
+    open_label: str,
+    busy_message: str,
+    error_cls: type[MailboxError] = MailboxError,
+    timeout: Optional[float] = None,
+):
+    """Hold a non-blocking cross-process lock on one local lock file."""
+    if timeout is None:
+        timeout = STATE_LOCK_TIMEOUT_SECONDS
     try:
         ensure_private_dir(lock_path.parent)
     except OSError as exc:
-        raise MailboxError(f"could not open the mailbox state lock: {exc}") from None
+        raise error_cls(f"could not open the {open_label}: {exc}") from None
+    if is_link_like(lock_path):
+        raise error_cls(f"the {open_label} must not be a symbolic link")
     descriptor = None
     try:
+        flags = os.O_RDWR | os.O_CREAT
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        if hasattr(os, "O_BINARY"):
+            flags |= os.O_BINARY
         try:
-            descriptor = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+            descriptor = os.open(str(lock_path), flags, 0o600)
         except OSError as exc:
-            raise MailboxError(f"could not open the mailbox state lock: {exc}") from None
-        deadline = time.time() + STATE_LOCK_TIMEOUT_SECONDS
+            raise error_cls(f"could not open the {open_label}: {exc}") from None
+        deadline = time.time() + timeout
         while True:
             try:
                 if os.name == "nt":
@@ -228,7 +243,7 @@ def _mailbox_lock(root: Path):
                 break
             except OSError:
                 if time.time() >= deadline:
-                    raise MailboxError("mailbox state is busy in another process; try again shortly") from None
+                    raise error_cls(busy_message) from None
                 time.sleep(0.05)
         yield
     finally:
@@ -249,6 +264,18 @@ def _mailbox_lock(root: Path):
                 os.close(descriptor)
             except OSError:
                 pass
+
+
+@contextmanager
+def _mailbox_lock(root: Path):
+    """Serialize mailbox state and audit writes within and across processes."""
+    lock_path = Path(root).expanduser() / STATE_DIRECTORY / STATE_LOCK_FILE
+    with _locked_file(
+        lock_path,
+        open_label="mailbox state lock",
+        busy_message="mailbox state is busy in another process; try again shortly",
+    ):
+        yield
 
 
 def _empty_state() -> Dict[str, Any]:
@@ -638,6 +665,25 @@ class SpoolTransport(MailboxTransport):
             return []
         return [line for line in text.splitlines() if line.strip()][-self.max_lines:]
 
+    def _spool_lock_path(self) -> Path:
+        digest = hashlib.sha256(
+            os.path.normcase(str(self.path)).encode("utf-8")
+        ).hexdigest()[:16]
+        return self.path.with_name(f".offgrid-spool-{digest}.lock")
+
+    @contextmanager
+    def _spool_lock(self):
+        """Serialize spool read-modify-write cycles across processes."""
+        with _locked_file(
+            self._spool_lock_path(),
+            open_label=f"{self.channel} mailbox spool lock",
+            busy_message=(
+                f"the {self.channel} mailbox spool is busy in another process; try again shortly"
+            ),
+            error_cls=MailboxTransportError,
+        ):
+            yield
+
     def send(self, envelope: Mapping[str, Any]) -> None:
         if not self.available:
             raise MailboxTransportError(f"the {self.channel} mailbox transport is offline")
@@ -645,11 +691,11 @@ class SpoolTransport(MailboxTransport):
         line = json.dumps(envelope, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
         if len(line.encode("utf-8")) > MAX_ENVELOPE_BYTES:
             raise MailboxTransportError("the mailbox envelope is too large to send")
-        lines = self._lines()
-        lines.append(line)
         try:
-            ensure_private_dir(self.path.parent)
-            write_private_text(self.path, "\n".join(lines[-self.max_lines:]) + "\n")
+            with self._spool_lock():
+                lines = self._lines()
+                lines.append(line)
+                write_private_text(self.path, "\n".join(lines[-self.max_lines:]) + "\n")
         except OSError as exc:
             raise MailboxTransportError(f"could not write the {self.channel} mailbox spool: {exc}") from None
 
@@ -657,8 +703,12 @@ class SpoolTransport(MailboxTransport):
         if not self.available:
             raise MailboxTransportError(f"the {self.channel} mailbox transport is offline")
         self._check_path()
+        if not self.path.is_file():
+            return []
+        with self._spool_lock():
+            lines = self._lines()
         envelopes: List[Dict[str, Any]] = []
-        for line in self._lines():
+        for line in lines:
             if len(line.encode("utf-8")) > MAX_ENVELOPE_BYTES:
                 continue
             try:

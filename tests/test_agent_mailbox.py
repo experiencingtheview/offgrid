@@ -5,7 +5,11 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
+import threading
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -354,6 +358,113 @@ class AgentMailboxTests(unittest.TestCase):
             AgentMailbox(node, lan_path=str(outside))
         with self.assertRaises(MailboxError):
             AgentMailbox(outside)
+
+    def test_two_processes_send_to_shared_spool_without_losing_messages(self) -> None:
+        script = """
+import sys
+import time
+from pathlib import Path
+from offgrid.agent_mailbox import AgentMailbox
+
+workspace, spool, count, go, channel, node, ready = sys.argv[1:8]
+if channel == "lan":
+    box = AgentMailbox(Path(workspace), lan_path=spool)
+else:
+    box = AgentMailbox(Path(workspace), meshtastic_path=spool)
+box.configure(node, tier="phone")
+box.add_agent("alice")
+box.grant("alice", "bob", channels=channel, scopes="send", consent=True)
+Path(ready).write_text("ready", encoding="utf-8")
+deadline = time.time() + 30
+while not Path(go).exists():
+    if time.time() > deadline:
+        raise SystemExit("timed out waiting for start file")
+    time.sleep(0.005)
+for index in range(int(count)):
+    result = box.send(
+        "alice", "bob", f"Subject {index}", f"Body {node} {index}", channel=channel
+    )
+    if not result.get("sent"):
+        raise SystemExit(f"send was not accepted: {result!r}")
+"""
+        count = 20
+        for channel in ("lan", "meshtastic"):
+            spool = self.root / f"concurrent-{channel}.jsonl"
+            go = self.root / f"go-{channel}.txt"
+            nodes = (f"node-a-{channel}", f"node-b-{channel}")
+            ready_files = [self.root / f"ready-{node}.txt" for node in nodes]
+            procs = []
+            try:
+                for node, ready in zip(nodes, ready_files):
+                    workspace = self.root / f"workspace-{node}"
+                    procs.append(
+                        subprocess.Popen(
+                            [
+                                sys.executable, "-c", script, str(workspace), str(spool),
+                                str(count), str(go), channel, node, str(ready),
+                            ],
+                            cwd=str(REPO_ROOT),
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                            text=True,
+                        )
+                    )
+                deadline = time.time() + 30
+                while not all(item.exists() for item in ready_files):
+                    if time.time() > deadline:
+                        self.fail(f"{channel} sender processes did not become ready")
+                    time.sleep(0.01)
+                go.write_text("go", encoding="utf-8")
+                outputs = [proc.communicate(timeout=60) for proc in procs]
+                for proc, (out, err) in zip(procs, outputs):
+                    self.assertEqual(
+                        proc.returncode, 0, f"{channel} sender failed: {out}\n{err}"
+                    )
+            finally:
+                for proc in procs:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.communicate()
+
+            transport = (
+                LanSpoolTransport(spool)
+                if channel == "lan"
+                else MeshtasticSpoolTransport(spool)
+            )
+            envelopes = transport.receive()
+            self.assertEqual(len(envelopes), count * 2)
+            self.assertEqual(len({item["id"] for item in envelopes}), count * 2)
+            expected = {
+                f"Body {node} {index}"
+                for node in nodes
+                for index in range(count)
+            }
+            self.assertEqual({item["body"] for item in envelopes}, expected)
+            lines = [line for line in spool.read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertEqual(len(lines), count * 2)
+
+    def test_receive_waits_for_shared_spool_lock(self) -> None:
+        spool = self.root / "locked-shared-lan.jsonl"
+        transport = LanSpoolTransport(spool)
+        transport.send({"id": "msg-1", "body": "Held"})
+        results: list = []
+        started = threading.Event()
+
+        def read_spool() -> None:
+            started.set()
+            results.append(transport.receive())
+
+        with transport._spool_lock():
+            reader = threading.Thread(target=read_spool)
+            reader.start()
+            self.assertTrue(started.wait(5))
+            time.sleep(0.2)
+            self.assertTrue(reader.is_alive())
+            self.assertEqual(results, [])
+        reader.join(5)
+        self.assertFalse(reader.is_alive())
+        self.assertEqual(len(results), 1)
+        self.assertEqual([item["id"] for item in results[0]], ["msg-1"])
 
     def test_cli_two_nodes_share_lan_spool_and_deliver_offline(self) -> None:
         shared = self.root / "cli-shared-lan.jsonl"
