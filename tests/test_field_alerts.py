@@ -251,10 +251,13 @@ class FieldAlertsTests(unittest.TestCase):
             row for row in drone_alerts if row["alert_type"] == "checkin_missed"
         )
         self.assertIn("last_heard_at", missed)
-        self.assertIn("stale", missed)
+        self.assertTrue(missed["stale"])
+        self.assertGreaterEqual(missed["last_heard_age_seconds"], 25 * 3600)
+        self.assertIn("ago", missed["last_heard_display"])
         sim.plan_set("Far ridge", distance_m=900)
         sim.launch_confirm(flight_kind="deploy", checks=checks)
-        sim.simulate(fault="low-battery", fault_phase="site")
+        landed = sim.simulate(fault="low-battery", fault_phase="site")
+        marker_id = landed["retrieval_marker"]["id"]
         data = FieldAlerts(self.ws, clock=self.clock).status()
         drone_alerts = [
             row for row in data["alerts"] if row["source"] == "drone-repeater"
@@ -266,6 +269,20 @@ class FieldAlertsTests(unittest.TestCase):
         self.assertEqual(data["errors"], [])
         text = FieldAlerts(self.ws, clock=self.clock).format_status(data)
         self.assertIn("drone-repeater", text)
+        status_after_missed = sim.status()
+        pending = status_after_missed["pending_nodes"][0]
+        self.assertGreaterEqual(pending["last_heard_age_seconds"], 25 * 3600)
+        self.assertTrue(pending["stale"])
+        sim.resolve_marker(marker_id, confirmed="yes")
+        resolved = FieldAlerts(self.ws, clock=self.clock).status()
+        resolved_types = {
+            row["alert_type"]
+            for row in resolved["alerts"]
+            if row["source"] == "drone-repeater"
+            and row.get("run_id") == landed["run"]["id"]
+        }
+        self.assertNotIn("open_retrieval_marker", resolved_types)
+        self.assertNotIn("drone_landed_away", resolved_types)
 
 
 if __name__ == "__main__":
