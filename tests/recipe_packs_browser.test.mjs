@@ -311,12 +311,27 @@ test(
       );
       // The first SvelteKit navigation ends with reset_focus(), which calls
       // document.body.focus(), and the chat input focuses itself on mount.
-      // Wait for the chat screen so those startup focus changes cannot race
+      // Wait for the chat screen and then for document.activeElement to stay
+      // quiet for 300 ms, because focus can keep moving briefly after the
+      // textarea first appears. This keeps startup focus changes from racing
       // the fixed-card focus checks below.
-      await waitFor("the Studio chat app", () =>
+      await waitFor("the Studio chat focus to settle", () =>
         evaluate(
           cdp,
-          '(() => { const app = document.querySelector("#offgrid-badge").previousElementSibling; return Boolean(app && app.querySelector("textarea")); })()',
+          `(async () => {
+            const app = document.querySelector("#offgrid-badge")?.previousElementSibling;
+            if (!app || !app.querySelector("textarea")) return false;
+            let last = document.activeElement;
+            let stableSince = performance.now();
+            while (performance.now() - stableSince < 300) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+              if (document.activeElement !== last) {
+                last = document.activeElement;
+                stableSince = performance.now();
+              }
+            }
+            return true;
+          })()`,
         ),
       );
       await evaluate(
