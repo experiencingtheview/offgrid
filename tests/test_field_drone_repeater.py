@@ -1724,7 +1724,9 @@ class GeofenceTests(unittest.TestCase):
                     self.assertIn(phrase, data["error"])
             code, data = _ws(root, "drone-repeater", "status")
             self.assertEqual(data["plan"]["geofence_m"], 500.0)
-            self.assertEqual(data["plan"]["site_label"], "Fence site")
+            self.assertNotEqual(data["plan"]["site_label"], "Fence site")
+            self.assertTrue(data["plan"]["site_label_redacted"])
+            self.assertNotIn("Fence site", json.dumps(data["plan"]))
             self.assertEqual(data["hidden_plan_count"], 1)
             self.assertEqual(data["plan_count"], 2)
 
@@ -2861,6 +2863,25 @@ class FollowUpTests(unittest.TestCase):
             self.assertEqual(code, 0, data)
             self.assertEqual(data["cleared_count"], 1)
             self.assertEqual(data["remaining_run_count"], 0)
+
+    def test_privacy_warns_for_readable_state_file_and_quiet_for_private(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _seed_plan(root)
+            with mock.patch.object(field_dronerepeater, "mode_of", return_value=0o644):
+                code, data = _ws(root, "drone-repeater", "privacy")
+            self.assertEqual(code, 0, data)
+            self.assertTrue(data["readable_by_other_local_accounts"])
+            self.assertTrue(
+                any("readable by other local accounts" in row for row in data["warnings"])
+            )
+            with mock.patch.object(field_dronerepeater, "mode_of", return_value=0o600):
+                code, data = _ws(root, "drone-repeater", "privacy")
+            self.assertEqual(code, 0, data)
+            self.assertFalse(data["readable_by_other_local_accounts"])
+            self.assertFalse(
+                any("readable by other local accounts" in row for row in data["warnings"])
+            )
 
     def test_cold_weather_battery_penalty_is_labelled_and_reduces_battery(self) -> None:
         with tempfile.TemporaryDirectory() as td:

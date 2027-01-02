@@ -2165,11 +2165,14 @@ class DroneRepeaterSimulator:
         runs_by_id = {str(row.get("id") or ""): row for row in runs}
         markers = state.get("markers") or []
         open_markers = [row for row in markers if row.get("status") == "open"]
-        resolved_ids = {
-            str(row.get("run_id") or "")
-            for row in markers
-            if row.get("status") != "open"
-        }
+        resolved_ids = set()
+        for row in markers:
+            if row.get("status") == "open":
+                continue
+            for key in ("run_id", "deploy_run_id"):
+                value = str(row.get(key) or "")
+                if value:
+                    resolved_ids.add(value)
         rows_out: List[Dict[str, Any]] = []
         for marker in open_markers:
             run_id = str(marker.get("run_id") or "")
@@ -2202,7 +2205,7 @@ class DroneRepeaterSimulator:
             if run.get("drone_home") is True:
                 continue
             run_id = str(run.get("id") or "")
-            if run.get("kind") == "deploy" and run_id in resolved_ids:
+            if run_id in resolved_ids:
                 continue
             last_heard = run.get("last_checkin_at") or run.get("created_at")
             fresh = checkin_freshness(last_heard, now_seconds)
@@ -2246,6 +2249,7 @@ class DroneRepeaterSimulator:
                         "run_id": run.get("id", ""),
                         "site_label": redact_site_label(run.get("site_label")),
                         "node_status": status,
+                        "last_checkin_missed_at": run.get("last_checkin_missed_at", ""),
                         **fresh,
                     }
                 )
@@ -3014,7 +3018,10 @@ class DroneRepeaterSimulator:
             "at": self._now(),
         }
         target["node_status"] = node_status
-        target["last_checkin_at"] = row["at"]
+        if heard_flag:
+            target["last_checkin_at"] = row["at"]
+        else:
+            target["last_checkin_missed_at"] = row["at"]
         state["checkins"].append(row)
         self._save(state)
         self._log(
@@ -3926,6 +3933,7 @@ class DroneRepeaterSimulator:
                     "node_status": row.get("node_status", ""),
                     "deployed_at": row.get("created_at", ""),
                     "last_checkin_at": row.get("last_checkin_at", ""),
+                    "last_checkin_missed_at": row.get("last_checkin_missed_at", ""),
                     **fresh,
                 }
             )
@@ -3956,9 +3964,14 @@ class DroneRepeaterSimulator:
             for row in drop_zones
             if plan and row.get("site_label") == plan.get("site_label")
         ]
+        plan_out = None
+        if plan is not None:
+            plan_out = self._with_flags(plan)
+            plan_out["site_label"] = redact_site_label(plan_out.get("site_label"))
+            plan_out["site_label_redacted"] = True
         return {
             "ok": True,
-            "plan": self._with_flags(plan) if plan is not None else None,
+            "plan": plan_out,
             "plan_visible": plan is not None,
             "plan_count": len(state["plans"]),
             "hidden_plan_count": hidden_plans,
