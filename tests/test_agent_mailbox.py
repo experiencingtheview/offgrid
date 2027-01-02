@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -343,6 +344,12 @@ class AgentMailboxTests(unittest.TestCase):
         if link is not None:
             with self.assertRaises(MailboxError):
                 AgentMailbox(node, lan_path=str(link))
+
+        outside = Path(os.path.abspath(os.sep)) / "offgrid-outside-spool.jsonl"
+        with self.assertRaises(MailboxError):
+            AgentMailbox(node, lan_path=str(outside))
+        with self.assertRaises(MailboxError):
+            AgentMailbox(outside)
 
     def test_cli_two_nodes_share_lan_spool_and_deliver_offline(self) -> None:
         shared = self.root / "cli-shared-lan.jsonl"

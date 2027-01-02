@@ -27,7 +27,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from .path_safety import is_link_like
+from .path_safety import is_link_like, validated_local_path
 from .private import append_private_text, ensure_private_dir, write_private_text
 from .private_state import (
     read_private_json,
@@ -181,18 +181,20 @@ def _default_spool_path(root: Path, channel: str) -> Path:
     return Path(root).expanduser() / STATE_DIRECTORY / "transports" / f"{channel}.jsonl"
 
 
+def _checked_local_path(value: Any, label: str) -> Path:
+    """Validate a local path and turn a refusal into a MailboxError."""
+    try:
+        return validated_local_path(value, label=label)
+    except ValueError as exc:
+        raise MailboxError(str(exc)) from None
+
+
 def _spool_file_path(value: Any, channel: str) -> Path:
     """Return a local spool file path; refuse URL-like and unsafe values."""
     text = str(value or "").strip()
     if not text or "://" in text or "\x00" in text:
         raise MailboxError(f"the {channel} spool path must be a local file path")
-    try:
-        candidate = Path(os.path.abspath(os.path.expanduser(text)))
-    except (OSError, ValueError, TypeError) as exc:
-        raise MailboxError(f"the {channel} spool path is not valid: {exc}") from None
-    if is_link_like(candidate):
-        raise MailboxError(f"the {channel} spool path must not be a symbolic link")
-    return candidate
+    return _checked_local_path(text, f"{channel} spool")
 
 
 def _spool_path(value: Any, channel: str) -> Path:
@@ -615,7 +617,7 @@ class SpoolTransport(MailboxTransport):
         name = str(channel or "lan").strip().lower()
         if name not in CHANNELS:
             raise MailboxError("channel must be lan or meshtastic")
-        self.path = Path(path).expanduser()
+        self.path = _checked_local_path(path, f"{name} spool")
         self.channel = name
         self.available = bool(available)
         self.max_lines = max(1, min(MAX_SPOOL_LINES, int(max_lines)))
@@ -702,7 +704,7 @@ class AgentMailbox:
         lan_path: Optional[Any] = None,
         meshtastic_path: Optional[Any] = None,
     ) -> None:
-        self.root = Path(root).expanduser()
+        self.root = _checked_local_path(root, "mailbox workspace")
         self.clock = clock
         if transports is None:
             lan_file = (
