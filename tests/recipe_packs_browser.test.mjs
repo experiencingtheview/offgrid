@@ -309,6 +309,16 @@ test(
           'document.querySelector("#offgrid-status").textContent === "ready"',
         ),
       );
+      // The first SvelteKit navigation ends with reset_focus(), which calls
+      // document.body.focus(), and the chat input focuses itself on mount.
+      // Wait for the chat screen so those startup focus changes cannot race
+      // the fixed-card focus checks below.
+      await waitFor("the Studio chat app", () =>
+        evaluate(
+          cdp,
+          '(() => { const app = document.querySelector("#offgrid-badge").previousElementSibling; return Boolean(app && app.querySelector("textarea")); })()',
+        ),
+      );
       await evaluate(
         cdp,
         'document.querySelector("#offgrid-home-toggle").click(); true',
