@@ -35,6 +35,8 @@
     const overlay = lockOverlay();
     if (!overlay) return;
     overlay.hidden = true;
+    const active = document.activeElement;
+    if (active && typeof overlay.contains === "function" && overlay.contains(active) && typeof active.blur === "function") active.blur();
     const input = byId("lock-unlock-password");
     if (input) input.value = "";
   };

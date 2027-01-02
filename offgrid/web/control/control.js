@@ -87,6 +87,12 @@
     fitCard: null,
     fitCardFull: null,
     peers: null,
+    house: null,
+    houseBusy: false,
+    houseDashboard: null,
+    houseDashboardError: "",
+    webMode: "web",
+    webSelected: "",
     fieldMode: null,
     fieldCardId: "",
     fieldChecklistId: "",
@@ -204,9 +210,17 @@
     if (message) {
       node.textContent = String(message);
       node.hidden = false;
+      if (window.OffGridScoutGuide) {
+        window.OffGridScoutGuide.notify({
+          kind: "error",
+          id: typeof id === "string" ? id : "",
+          text: String(message)
+        });
+      }
     } else {
       node.textContent = "";
       node.hidden = true;
+      if (window.OffGridScoutGuide) window.OffGridScoutGuide.refresh();
     }
   };
 
@@ -233,6 +247,12 @@
       delay = Math.max(delay, Number(action.durationMs) || 9000);
     }
     node.classList.toggle("error", Boolean(isError));
+    if (window.OffGridScoutGuide) {
+      window.OffGridScoutGuide.notify({
+        kind: isError ? "error" : "alert",
+        text: String(message || "")
+      });
+    }
     node.hidden = !message;
     if (state.toastTimer) window.clearTimeout(state.toastTimer);
     if (message) {
@@ -490,13 +510,18 @@
     if (!message) {
       node.hidden = true;
       node.textContent = "";
+      node.classList.remove("error");
       return;
     }
     node.textContent = String(message);
-    node.style.borderColor = isError ? "rgba(255,107,107,0.45)" : "";
-    node.style.background = isError ? "rgba(255,107,107,0.1)" : "";
-    node.style.color = isError ? "#ffd0d0" : "";
+    node.classList.toggle("error", Boolean(isError));
     node.hidden = false;
+    if (window.OffGridScoutGuide) {
+      window.OffGridScoutGuide.notify({
+        kind: isError ? "error" : "alert",
+        text: String(message)
+      });
+    }
   };
 
   const normalizeRuntime = (data) => {
@@ -733,13 +758,24 @@
     const menu = byId("menu-toggle");
     if (menu) menu.setAttribute("aria-expanded", "false");
     showBanner("");
+    if (window.OffGridScoutGuide) {
+      window.OffGridScoutGuide.notify({ view: selected });
+      window.OffGridScoutGuide.render();
+    }
+    if (typeof renderSystemWeb === "function") renderSystemWeb();
   };
 
   const loadView = async (view) => {
     const selected = view || state.activeView;
+    let failed = false;
     try {
+      if (window.OffGridScoutGuide) window.OffGridScoutGuide.notify({ loading: true });
       if (selected === "home") await loadHome();
-      else if (selected === "control") await loadOverview();
+      else if (selected === "control") {
+        await loadOverview();
+        await loadHouseState();
+        if (typeof loadHouseDashboard === "function") await loadHouseDashboard();
+      }
       else if (selected === "learn") {
         await loadLearning();
         if (typeof loadLanguage === "function") await loadLanguage();
@@ -749,10 +785,12 @@
       else if (selected === "security") {
         await loadSecurity();
         await loadDrones();
+        await loadHouseState();
       } else if (selected === "library") await loadLibrary();
       else if (selected === "coding") await loadCoding();
       else if (selected === "system") await loadSystem();
     } catch (error) {
+      failed = true;
       if (selected === "control") setText("overview-system", "Service unavailable");
       toast(friendlyApiError(error, "That section could not load."), true);
       if (selected === "home") setError("home-chat-error", friendlyApiError(error, "The chat could not load."));
@@ -763,6 +801,8 @@
       if (selected === "library") setError("library-error", friendlyApiError(error, "Library could not load."));
       if (selected === "coding") setError("coding-error", friendlyApiError(error, "Coding workspace could not load."));
       if (selected === "system") setError("system-error", friendlyApiError(error, "System settings could not load."));
+    } finally {
+      if (!failed && window.OffGridScoutGuide) window.OffGridScoutGuide.notify({ view: state.activeView });
     }
   };
 
@@ -793,6 +833,7 @@
       );
       populateOnboardingForm(state.onboarding);
       renderOverview(state.overview);
+      loadHouseState();
       updateChips(state.measured, state.overview.runtime || state.overview.model, state.profile);
       if (state.firstRun) {
         openOnboarding(false);
@@ -935,6 +976,93 @@
       renderMiniList("overview-activity", [], "No local activity yet.");
     }
     updateChips(measured, runtime, overview.profile);
+  };
+
+  const renderHouseState = (data, options) => {
+    const opts = options && typeof options === "object" ? options : {};
+    if (data && typeof data === "object") state.house = data;
+    const armed = Boolean(state.house && state.house.armed);
+    const label = armed ? "Armed" : "Disarmed";
+    document.querySelectorAll("[data-armed-state]").forEach((node) => {
+      node.textContent = label;
+    });
+    const pill = byId("house-armed-pill");
+    if (pill) pill.textContent = "House: " + label;
+    document.querySelectorAll("[data-house-armed]").forEach((button) => {
+      const target = button.dataset.houseArmed === "true";
+      const active = target === armed;
+      button.classList.toggle("primary", active);
+      button.classList.toggle("secondary", !active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+      button.disabled = Boolean(state.houseBusy) || active;
+    });
+    if (!opts.skipSystemWeb && typeof renderSystemWeb === "function") renderSystemWeb();
+  };
+
+  const setHouseButtonsBusy = (busy) => {
+    state.houseBusy = Boolean(busy);
+    const armed = Boolean(state.house && state.house.armed);
+    document.querySelectorAll("[data-house-armed]").forEach((button) => {
+      const target = button.dataset.houseArmed === "true";
+      button.disabled = Boolean(state.houseBusy) || target === armed;
+    });
+  };
+
+  const houseArmedKey = (info) => (info && typeof info === "object"
+    ? [Boolean(info.armed), info.label, info.changed_at, info.changed_by].join("|")
+    : "");
+  const loadHouseState = async () => {
+    try {
+      const data = await request("/api/house");
+      if (data && typeof data === "object") {
+        const previous = state.house && typeof state.house === "object" ? state.house : null;
+        const unchanged = Boolean(previous) && houseArmedKey(previous) === houseArmedKey(data);
+        state.house = data;
+        if (!unchanged) renderHouseState(data);
+      }
+      return data;
+    } catch (error) {
+      if (!state.house) {
+        document.querySelectorAll("[data-armed-state]").forEach((node) => {
+          node.textContent = "Unavailable";
+        });
+        const pill = byId("house-armed-pill");
+        if (pill) pill.textContent = "House: unavailable";
+      }
+      return null;
+    }
+  };
+
+  const setHouseArmed = async (armed) => {
+    if (state.houseBusy) return;
+    setHouseButtonsBusy(true);
+    try {
+      const data = await request("/api/house/armed", {
+        method: "POST",
+        body: { armed: Boolean(armed) }
+      });
+      state.houseBusy = false;
+      renderHouseState(data);
+      const label = Boolean(data && data.armed) ? "armed" : "disarmed";
+      if (window.OffGridScoutGuide) window.OffGridScoutGuide.notify({ state: label });
+      toast(
+        Boolean(data && data.armed)
+          ? "House armed. The phone dashboard follows this state."
+          : "House disarmed. The phone dashboard follows this state."
+      );
+    } catch (error) {
+      toast(friendlyApiError(error, "The armed state could not be changed."), true);
+      setHouseButtonsBusy(false);
+    }
+  };
+
+  const startHouseStatePolling = () => {
+    if (typeof window.setTimeout !== "function") return;
+    const tick = () => {
+      if (!document.hidden) loadHouseState();
+      window.setTimeout(tick, 15000);
+    };
+    window.setTimeout(tick, 15000);
   };
 
   const loadOverview = async () => {

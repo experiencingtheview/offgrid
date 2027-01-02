@@ -11,6 +11,7 @@ ALLOWED_POST_PATHS = frozenset(
     {
         "/api/onboarding",
         "/api/system",
+        "/api/house/armed",
         "/api/model/provision",
         "/api/model/provision/start",
         "/api/model/provision/cancel",
@@ -131,6 +132,8 @@ ALLOWED_GET_PATHS = frozenset(
     {
         "/health",
         "/api/overview",
+        "/api/house",
+        "/api/house/dashboard",
         "/api/onboarding",
         "/api/system",
         "/api/model",

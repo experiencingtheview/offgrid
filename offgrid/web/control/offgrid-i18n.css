@@ -5,10 +5,10 @@
 }
 
 .offgrid-language-picker select {
-  border: 1px solid #52525b;
+  border: 1px solid var(--line, #52525b);
   border-radius: 6px;
-  background: #18181b;
-  color: #e4e4e7;
+  background: var(--field-bg, #18181b);
+  color: var(--text, #e4e4e7);
   font: inherit;
   font-size: 12px;
   padding: 4px 6px;
