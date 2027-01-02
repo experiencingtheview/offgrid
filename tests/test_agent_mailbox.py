@@ -327,19 +327,23 @@ class AgentMailboxTests(unittest.TestCase):
         self.assertEqual(box.transports["lan"].path, shared.resolve())
         self.assertFalse(str(box.transports["lan"].path).startswith(str(node.resolve())))
 
-        for bad in ("   ", "http://example.com/lan.jsonl", "https://example.com/spool", "lan\x00.jsonl"):
+        for bad in ("", "   ", "http://example.com/lan.jsonl", "https://example.com/spool", "lan\x00.jsonl"):
             with self.assertRaises(MailboxError):
                 AgentMailbox(node, lan_path=bad)
             with self.assertRaises(MailboxError):
                 AgentMailbox(node, meshtastic_path=bad)
 
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(
+                cli.main(["mailbox", "status", "--workspace", str(node), "--lan-path", ""]),
+                2,
+            )
+            self.assertEqual(cli.main(["mailbox", "status", "--workspace", str(node)]), 0)
+
         link = self.root / "link-spool.jsonl"
-        if hasattr(link, "symlink_to"):
-            try:
-                link.symlink_to(shared)
-            except (OSError, NotImplementedError):
-                link = None
-        else:
+        try:
+            link.symlink_to(shared)
+        except (OSError, NotImplementedError):
             link = None
         if link is not None:
             with self.assertRaises(MailboxError):

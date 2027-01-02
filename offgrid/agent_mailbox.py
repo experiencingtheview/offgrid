@@ -197,11 +197,6 @@ def _spool_file_path(value: Any, channel: str) -> Path:
     return _checked_local_path(text, f"{channel} spool")
 
 
-def _spool_path(value: Any, channel: str) -> Path:
-    """Return a checked spool path. Shared spools may live outside the mailbox root."""
-    return _spool_file_path(value, channel)
-
-
 @contextmanager
 def _mailbox_lock(root: Path):
     """Serialize mailbox state and audit writes within and across processes."""
@@ -708,13 +703,13 @@ class AgentMailbox:
         self.clock = clock
         if transports is None:
             lan_file = (
-                _spool_path(lan_path, "lan")
-                if lan_path
+                _spool_file_path(lan_path, "lan")
+                if lan_path is not None
                 else _default_spool_path(self.root, "lan")
             )
             mesh_file = (
-                _spool_path(meshtastic_path, "meshtastic")
-                if meshtastic_path
+                _spool_file_path(meshtastic_path, "meshtastic")
+                if meshtastic_path is not None
                 else _default_spool_path(self.root, "meshtastic")
             )
             self.transports = {
@@ -1672,8 +1667,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--note", default="", help="short note")
     parser.add_argument("--reason", default="", help="reason for revocation")
     parser.add_argument("--limit", type=int, default=50, help="number of audit entries to show")
-    parser.add_argument("--lan-path", default="", help="shared LAN spool file for store-and-forward")
-    parser.add_argument("--meshtastic-path", default="", help="shared Meshtastic spool file for store-and-forward")
+    parser.add_argument("--lan-path", default=None, help="shared LAN spool file for store-and-forward")
+    parser.add_argument("--meshtastic-path", default=None, help="shared Meshtastic spool file for store-and-forward")
     parser.add_argument("--all", dest="include_revoked", action="store_true", help="include revoked grants")
     parser.add_argument("--json", action="store_true", help="JSON output")
     parser.add_argument("--workspace", default=".", help="workspace folder (default .)")
@@ -1684,8 +1679,8 @@ def handle_cli(args: argparse.Namespace) -> int:
         mailbox = AgentMailbox(
             Path(args.workspace),
             clock=getattr(args, "clock", None),
-            lan_path=getattr(args, "lan_path", "") or None,
-            meshtastic_path=getattr(args, "meshtastic_path", "") or None,
+            lan_path=getattr(args, "lan_path", None),
+            meshtastic_path=getattr(args, "meshtastic_path", None),
         )
         action = str(getattr(args, "action", "status") or "status").lower()
         value = str(getattr(args, "value", "") or "").strip()
