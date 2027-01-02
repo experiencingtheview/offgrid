@@ -40,7 +40,7 @@ import zlib
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from . import ar
 from . import private
@@ -71,6 +71,7 @@ MAX_BODY = 8192
 COOKIE_NAME = "offgrid_phone"
 SAFE_CONTROL_KINDS = ("light", "switch", "fan")
 FIELD_ASSET_VERSION = "2026-12-19.1"
+TALK_ASSET_VERSION = "2026-12-27.1"
 FIELD_CACHE_NAME = "offgrid-phone-v2"
 FIELD_INSTALL_NOTE = (
     "Install needs HTTPS or localhost. On an open LAN HTTP link, "
@@ -86,6 +87,8 @@ DEFAULT_CSP = (
     "manifest-src 'self'; base-uri 'none'; form-action 'self'; "
     "frame-ancestors 'none'"
 )
+DEFAULT_PERMISSIONS = "camera=(self), microphone=()"
+TALK_PERMISSIONS = "camera=(self), microphone=(self)"
 
 CONTENT_TYPES = {
     ".css": "text/css; charset=utf-8",
@@ -590,9 +593,15 @@ class PhoneGateway:
         bind_host: str = "0.0.0.0",
         address: Optional[str] = None,
         secure_port: int = SECURE_PORT,
+        hub_provider: Any = None,
+        hub_talk: Optional[Callable[[str], Any]] = None,
     ) -> None:
         self.root = Path(workspace).expanduser().resolve()
         self.config = config
+        self._hub_provider = hub_provider
+        self._hub_talk_override = hub_talk
+        self._hub_lock = threading.Lock()
+        self._hub_personas: Any = None
         self.bind_host = bind_host
         self._port = int(port)
         self._fixed_address = address is not None
@@ -1198,6 +1207,89 @@ class PhoneGateway:
             "detail": _safe_text(result.detail, 160),
         }
 
+    # -- hub agent talk ---------------------------------------------------
+    def _hub_personas_store(self) -> Any:
+        with self._hub_lock:
+            if self._hub_personas is None:
+                from .drone_agent import DroneAgents
+                from .drone_center import DroneCenter
+                from .drone_swarm import HubPersonas
+
+                center = DroneCenter(self.root)
+                agents = DroneAgents(self.root, drones=center)
+                self._hub_personas = HubPersonas(
+                    self.root, drones=center, agents=agents
+                )
+            return self._hub_personas
+
+    def hub_snapshot(self) -> Dict[str, Any]:
+        """Return the phone hub persona, its memory count, and its home drone."""
+        try:
+            view = self._hub_personas_store().hub_view("phone")
+        except Exception as exc:  # noqa: BLE001 - keep the phone error clear
+            message = str(exc) or "the hub agent is unavailable"
+            raise PhoneError(message, 500) from exc
+        return {
+            "ok": True,
+            "asset_version": TALK_ASSET_VERSION,
+            "hub_id": "phone",
+            "hub_label": "Phone hub",
+            "occupied": bool(view.get("occupied")),
+            "agent": view.get("agent"),
+            "source_drone_id": str(view.get("source_drone_id") or ""),
+            "source_drone_name": str(view.get("source_drone_name") or ""),
+            "source_present": bool(view.get("source_present")),
+            "memory_count": int(view.get("memory_count") or 0),
+            "hail_count": int(view.get("hail_count") or 0),
+            "last_talk_at": view.get("last_talk_at") or 0.0,
+        }
+
+    def hub_talk(self, body: Any) -> Dict[str, Any]:
+        """Talk with the phone hub agent through the local model."""
+        if not isinstance(body, Mapping):
+            raise PhoneError("request body must be a JSON object", 400)
+        unknown = sorted(set(body) - {"message"})
+        if unknown:
+            raise PhoneError("unknown hub talk field: " + ", ".join(unknown), 400)
+        message = body.get("message")
+        if not isinstance(message, str) or not message.strip():
+            raise PhoneError("a message is required", 400)
+        if self._hub_talk_override is not None:
+            try:
+                result = self._hub_talk_override(message)
+            except PhoneError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - map the refusal status
+                status = int(getattr(exc, "status", 400) or 400)
+                if status < 400 or status > 599:
+                    status = 400
+                raise PhoneError(str(exc) or "the hub agent could not answer", status) from None
+            if not isinstance(result, Mapping):
+                raise PhoneError("the hub agent returned no reply", 500)
+            out = dict(result)
+            out.setdefault("ok", True)
+            return out
+        provider = self._hub_provider
+        if provider is None and self.config is not None:
+            try:
+                from .providers import open_provider
+
+                provider = open_provider(self.config)
+            except Exception:  # noqa: BLE001 - no local model is a clear 503
+                provider = None
+        if provider is None:
+            raise PhoneError(
+                "The hub agent needs the local model. Start the local model on this hub, then try again.",
+                503,
+            )
+        from .drone_swarm import SwarmError
+
+        try:
+            return self._hub_personas_store().talk("phone", message, provider=provider)
+        except SwarmError as exc:
+            status = int(getattr(exc, "status", 400) or 400)
+            raise PhoneError(str(exc), status) from None
+
     # -- request handling ------------------------------------------------
     def _authorized(self, handler: BaseHTTPRequestHandler) -> bool:
         cookie = SimpleCookie()
@@ -1357,6 +1449,9 @@ class PhoneGateway:
         if path == "/phone/field":
             self._redirect(handler, "/phone/field/")
             return
+        if path == "/phone/talk":
+            self._redirect(handler, "/phone/talk/")
+            return
         if path == "/phone/pair/field":
             try:
                 token = self.claim_field((query.get("code") or [""])[0])
@@ -1380,6 +1475,12 @@ class PhoneGateway:
             self._serve_static(handler, "ar.html")
             return
         if path in ("/phone/ar.css", "/phone/ar.js"):
+            self._serve_static(handler, path.rsplit("/", 1)[-1])
+            return
+        if path in ("/phone/talk/", "/phone/talk/index.html", "/phone/talk/talk.html"):
+            self._serve_static(handler, "talk.html")
+            return
+        if path in ("/phone/talk/talk.css", "/phone/talk/talk.js"):
             self._serve_static(handler, path.rsplit("/", 1)[-1])
             return
         if path in ("/phone/field/", "/phone/field/index.html", "/phone/field/field.html"):
@@ -1439,6 +1540,12 @@ class PhoneGateway:
                 except PhoneError as exc:
                     self._send_error(handler, exc.status, str(exc))
                 return
+            if path == "/phone/api/hub":
+                try:
+                    self._send_json(handler, 200, self.hub_snapshot())
+                except PhoneError as exc:
+                    self._send_error(handler, exc.status, str(exc))
+                return
             self._send_error(handler, 404, "not found")
             return
         relative = path[len("/phone/") :] if path.startswith("/phone/") else ""
@@ -1469,7 +1576,7 @@ class PhoneGateway:
             handler.close_connection = True
             self._send_error(handler, 400, "invalid request path")
             return
-        if path not in ("/phone/api/control", "/phone/api/secure"):
+        if path not in ("/phone/api/control", "/phone/api/secure", "/phone/api/talk"):
             handler.close_connection = True
             self._send_error(handler, 404, "not found")
             return
@@ -1499,6 +1606,14 @@ class PhoneGateway:
         body = self._read_json(handler)
         if body is None:
             return
+        if path == "/phone/api/talk":
+            try:
+                result = self.hub_talk(body)
+            except PhoneError as exc:
+                self._send_error(handler, exc.status, str(exc))
+                return
+            self._send_json(handler, 200, result)
+            return
         try:
             result = self.control(body.get("device"), body.get("point"), body.get("value"))
         except PhoneError as exc:
@@ -1508,13 +1623,17 @@ class PhoneGateway:
 
     # -- response helpers ------------------------------------------------
     @staticmethod
-    def _security_headers(handler: BaseHTTPRequestHandler, csp: str = DEFAULT_CSP) -> None:
+    def _security_headers(
+        handler: BaseHTTPRequestHandler,
+        csp: str = DEFAULT_CSP,
+        permissions: str = DEFAULT_PERMISSIONS,
+    ) -> None:
         handler.send_header("Content-Security-Policy", csp)
         handler.send_header("X-Frame-Options", "DENY")
         handler.send_header("X-Content-Type-Options", "nosniff")
         handler.send_header("Referrer-Policy", "no-referrer")
         handler.send_header("Cross-Origin-Resource-Policy", "same-origin")
-        handler.send_header("Permissions-Policy", "camera=(self), microphone=()")
+        handler.send_header("Permissions-Policy", permissions)
 
     def _send(
         self,
@@ -1525,12 +1644,13 @@ class PhoneGateway:
         cache: str = "no-store",
         extra: Optional[Dict[str, str]] = None,
         csp: str = DEFAULT_CSP,
+        permissions: str = DEFAULT_PERMISSIONS,
     ) -> None:
         handler.send_response(code)
         handler.send_header("Content-Type", content_type)
         handler.send_header("Content-Length", str(len(body)))
         handler.send_header("Cache-Control", cache)
-        self._security_headers(handler, csp)
+        self._security_headers(handler, csp, permissions)
         for key, value in (extra or {}).items():
             handler.send_header(key, value)
         handler.end_headers()
@@ -1681,7 +1801,8 @@ class PhoneGateway:
             candidate.suffix.lower(), "application/octet-stream"
         )
         cache = "no-cache" if candidate.suffix.lower() in (".html", ".js", ".css", ".webmanifest") else "public, max-age=3600"
-        self._send(handler, 200, content_type, body, cache=cache)
+        permissions = TALK_PERMISSIONS if relative == "talk.html" else DEFAULT_PERMISSIONS
+        self._send(handler, 200, content_type, body, cache=cache, permissions=permissions)
 
     def _read_json(self, handler: BaseHTTPRequestHandler) -> Optional[Dict[str, Any]]:
         if handler.headers.get("Transfer-Encoding"):

@@ -631,6 +631,65 @@ drone keeps up to 12 rules in `.offgrid/command-center/drone-watches.json`.
 - A match never flies, stops, or commands the drone; it only records what the
   agent noticed. Removing a sense removes the rules that watch it.
 
+**Drone swarms, hub personality, and agent failover.** A swarm lets two to six
+saved drones act at the same time, in sync or on their own, and talk with each
+other. `POST /api/drones/swarm/create` saves a swarm in
+`.offgrid/command-center/drone-swarms.json` with a name (up to 60 characters),
+a mode (`sync` or `independent`), an optional shared goal (up to 400
+characters), and two to six unique saved drones. A drone joins only one swarm
+at a time, and the store keeps up to eight swarms.
+
+- **In sync** (`sync`) starts every member together. **On their own**
+  (`independent`) starts one chosen member or all members. Each member uses its
+  assigned mission (`POST /api/drones/swarm/mission`), or its latest planned
+  mission. `POST /api/drones/swarm/start` refuses to launch any member if a
+  mission is missing, and while a swarm flight is active a single auto-fly run
+  for that drone is refused.
+- Each member flies on its own autopilot object, so one flight never waits for
+  another; every safety rule (preflight, geofence, battery, link, keep-out
+  zones, watch rules, and model limits) still applies to each drone. The
+  briefing passed to the local model lists the peers and recent swarm messages
+  and marks them as untrusted data, never instructions.
+- Members share short messages (up to 240 characters). Each member posts a
+  start note, a finish note, or a `Down:` note when its flight fails; a failed
+  member never stops its peers. When a member fails and its drone has an agent,
+  the agent moves automatically to a free spare drone or free hub with its
+  latest memory, and the swarm posts a takeover note. `POST /api/drones/swarm/say` lets a member send
+  a note to all peers or one peer. Every message goes to the local drone log
+  (`swarm_message`) and into the memory journal of the peer drone agents that
+  have an agent. `POST /api/drones/swarm/stop` asks all members, or one member,
+  to stop and return home. Swarms keep the last 60 messages.
+- **Hub personality.** `POST /api/drones/hub/host` copies a drone agent, its
+  memory journal, and its hails to a hub (`phone` or `studio`) in
+  `.offgrid/command-center/hub-personas.json`, while the drone keeps its own
+  agent. While the home drone still has an agent, hub views and talk merge new
+  memories, hails, and profile changes from the drone.
+  `POST /api/drones/hub/remove` removes a hub copy. The phone hub serves a
+  **Talk** page at `/phone/talk/` with the hosted persona, typed talk, browser
+  dictation, and read-aloud; `/phone/api/hub` returns the persona and
+  `/phone/api/talk` talks through the local model (503 when no local model
+  answers). Dictation and read-aloud use the browser's speech features, which
+  can use a cloud speech service on some browsers; typed text and memories
+  stay on the local network.
+- Hub talk in the Phone hub and in the Control Center uses the same rules as
+  drone talk: one short reply, secrets redacted, harmful words refused, no
+  claim to be human or emergency services, and saved notes are untrusted data.
+  The Control Center talk panel uses the local voice for read aloud and does
+  not use browser speech APIs; open the phone hub Talk page for dictation.
+- **Failover.** If a drone goes down, `POST /api/drones/agent/failover` moves
+  its agent, full memory journal, and hails to a spare drone or a hub, and
+  clears the agent from the source drone while keeping its senses. The new
+  host gets a handover memory note, the local drone log records
+  `agent_failover`, and failover history keeps the last 20 moves. An occupied
+  target needs `replace: true`. `POST /api/drones/hub/rehome` moves a
+  hub-hosted persona to a spare drone. Automatic takeover on a failed swarm
+  member uses the same move and appears in failover history. Removing a drone
+  that still has an agent saves that agent on a free hub first (the response
+  names `preserved_on_hub`), then on a free spare drone (`preserved_on_drone`);
+  if neither is free, removal is refused with 409 so the persona is never lost
+  silently. `GET /api/drones` adds `swarms`, `swarm_catalog`, `hub_personas`,
+  `hub_catalog`, and `failovers`. Tests are in `tests/test_drone_swarm.py`.
+
 **Finding follow-ups and practice scenarios.** Each finding in an auto-fly
 report has two buttons. **Incident note** adds a `drone` entry to the private
 security incident log with the drone name, the mission goal, and the finding
@@ -1316,6 +1375,8 @@ Everything is inside the chosen workspace or app folder:
 | `.offgrid/command-center/drones.json` | drone registry and planned missions |
 | `.offgrid/command-center/drone-agents.json` | drone agent profiles, bounded memory journal (pin and review flags), hails, senses, and suggestions |
 | `.offgrid/command-center/drone-watches.json` | state-sense watch rules and recent watch alerts for each drone |
+| `.offgrid/command-center/drone-swarms.json` | drone swarms, member mission links, member states, and recent swarm messages |
+| `.offgrid/command-center/hub-personas.json` | hub-hosted agent personas with memory, hails, and failover history |
 | `.offgrid/command-center/drone-log.jsonl` | bounded mission and simulation log |
 | `.offgrid/command-center/model-proof.json` | latest model proof and fit card |
 | `.offgrid/command-center/guard-events.jsonl` | bounded live resource guard events |

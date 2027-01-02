@@ -1074,6 +1074,95 @@ class DroneAgents:
             self._save_locked(state)
             return True
 
+    def export_agent(self, drone_id: Any) -> Dict[str, Any]:
+        """Return a movable copy of a drone's agent, memory journal, and hails."""
+        drone = self._require_drone(drone_id)
+        with self._lock:
+            state = self._load_locked()
+            record = self._record_locked(state, drone["id"])
+            if not record or not isinstance(record.get("agent"), dict):
+                raise DroneAgentError("this drone has no agent to save")
+            return {
+                "agent": copy.deepcopy(record["agent"]),
+                "memories": copy.deepcopy(record.get("memories") or []),
+                "hails": copy.deepcopy(record.get("hails") or []),
+                "drone_id": drone["id"],
+                "drone_name": str(drone.get("name") or drone["id"]),
+                "exported_at": self._now(),
+            }
+
+    def import_agent(
+        self,
+        drone_id: Any,
+        payload: Any,
+        *,
+        replace: bool = False,
+        extra_memory: Any = "",
+    ) -> Dict[str, Any]:
+        """Give a drone an agent, memories, and hails from an exported copy."""
+        drone = self._require_drone(drone_id)
+        if not isinstance(payload, Mapping):
+            raise DroneAgentError("agent copy must be an object")
+        raw_agent = payload.get("agent")
+        if not isinstance(raw_agent, Mapping):
+            raise DroneAgentError("agent copy is missing its agent profile")
+        profile = self._clean_agent_payload(
+            raw_agent.get("name"),
+            raw_agent.get("role", ""),
+            raw_agent.get("style", "calm"),
+            raw_agent.get("traits"),
+        )
+        memories = self._normalize_memories(payload.get("memories"))
+        hails = self._normalize_hails(payload.get("hails"))
+        with self._lock:
+            state = self._load_locked()
+            record = self._record_locked(state, drone["id"], create=True)
+            assert record is not None
+            if isinstance(record.get("agent"), dict) and not replace:
+                raise DroneAgentError(
+                    "the target drone already has an agent; choose a spare drone or replace it"
+                )
+            now = self._now()
+            previous = record.get("agent") if isinstance(record.get("agent"), dict) else {}
+            agent = dict(profile)
+            agent["created_at"] = previous.get("created_at", now)
+            agent["updated_at"] = now
+            record["agent"] = agent
+            record["memories"] = memories
+            record["hails"] = hails
+            record["updated_at"] = now
+            note = str(extra_memory or "").strip()
+            if note:
+                self._store_memory_locked(record, "handover", note)
+            self._save_locked(state)
+            return {
+                "agent": copy.deepcopy(agent),
+                "memories": len(record.get("memories") or []),
+                "hails": len(record.get("hails") or []),
+            }
+
+    def clear_persona(self, drone_id: Any) -> bool:
+        """Remove an agent, its memories, and hails but keep its senses."""
+        drone = self._require_drone(drone_id)
+        with self._lock:
+            state = self._load_locked()
+            record = self._record_locked(state, drone["id"])
+            if not record:
+                return False
+            had = (
+                record.get("agent") is not None
+                or bool(record.get("memories"))
+                or bool(record.get("hails"))
+            )
+            if not had:
+                return False
+            record["agent"] = None
+            record["memories"] = []
+            record["hails"] = []
+            record["updated_at"] = self._now()
+            self._save_locked(state)
+            return True
+
     def remove_for_drone(self, drone_id: Any) -> bool:
         key = self._key(drone_id)
         with self._lock:

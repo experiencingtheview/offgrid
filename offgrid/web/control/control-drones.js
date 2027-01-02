@@ -1371,6 +1371,8 @@
     renderAgentGuides();
     renderAttachmentPresets();
     syncAgentSelection();
+    renderSwarms(payload);
+    renderHubPersonas(payload);
   };
 
   const saveAgent = async (event) => {
@@ -2167,6 +2169,372 @@
     }
   };
 
+  /* --- Drone swarms, hub presence, failover, and hub talk --- */
+
+  const swarmHubState = { swarms: [], hubs: [], failovers: [], drones: [] };
+  const swarmPollTimers = {};
+  const HUB_TALK_MAX = 10;
+  const hubTalkLog = {};
+
+  const renderSwarms = (payload) => {
+    const data = payload && typeof payload === "object" ? payload : {};
+    const swarms = Array.isArray(data.swarms) ? data.swarms : [];
+    const drones = Array.isArray(data.drones) ? data.drones : [];
+    swarmHubState.swarms = swarms;
+    swarmHubState.drones = drones;
+    const dronePick = byId("swarm-drones");
+    if (dronePick) {
+      const selected = new Set(Array.from(dronePick.selectedOptions || []).map((option) => option.value));
+      clearNode(dronePick);
+      drones.forEach((drone) => {
+        const id = String(drone.id || "");
+        const label = String(drone.name || id) + (drone.agent && drone.agent.name ? " · " + String(drone.agent.name) : "");
+        const option = make("option", { value: id, text: label });
+        if (selected.has(id)) option.selected = true;
+        dronePick.appendChild(option);
+      });
+    }
+    const list = byId("swarm-list");
+    if (list) {
+      clearNode(list);
+      if (!swarms.length) renderListEmpty(list, "No swarms yet. Pick two or more drones and create one.");
+      swarms.forEach((swarm) => {
+        const swarmId = String(swarm.id || "");
+        const members = Array.isArray(swarm.members) ? swarm.members : [];
+        const modeText = swarm.mode === "sync" ? "in sync" : "on their own";
+        const main = make("div", { className: "item-main" }, [
+          make("strong", { text: String(swarm.name || "Swarm") + " · " + modeText + " · " + String(swarm.status || "idle") }),
+          make("span", {
+            className: "item-detail",
+            text: members.map((member) => String(member.drone_name || member.drone_id) + ": " + String(member.state || "idle") + (member.mission_id ? "" : " (no mission)")).join(" · ")
+          })
+        ]);
+        const messages = Array.isArray(swarm.messages) ? swarm.messages.slice(-8) : [];
+        messages.forEach((message) => {
+          const stamp = Number(message.at) ? new Date(Number(message.at) * 1000).toLocaleTimeString() : "";
+          const route = String(message.from_name || message.from_drone || "?") + (message.to_name ? " → " + String(message.to_name) : "");
+          main.appendChild(make("div", { className: "item-detail", text: [stamp, route, String(message.text || "")].filter(Boolean).join(" · ") }));
+        });
+        const actions = make("div", { className: "item-actions" });
+        if (swarm.mode === "independent") {
+          members.forEach((member) => {
+            const memberId = String(member.drone_id || "");
+            const memberName = String(member.agent_name || member.drone_name || memberId);
+            if (member.active) {
+              actions.appendChild(make("button", {
+                type: "button", className: "button small danger", text: "Stop " + memberName,
+                on: { click: (event) => stopSwarm(swarmId, memberId, event.currentTarget) }
+              }));
+            } else {
+              actions.appendChild(make("button", {
+                type: "button", className: "button small primary", text: "Start " + memberName,
+                on: { click: (event) => startSwarm(swarmId, memberId, event.currentTarget) }
+              }));
+            }
+          });
+        } else {
+          actions.appendChild(make("button", {
+            type: "button", className: "button small primary", text: "Start sync", disabled: Boolean(swarm.active),
+            on: { click: (event) => startSwarm(swarmId, "", event.currentTarget) }
+          }));
+        }
+        if (swarm.active) {
+          actions.appendChild(make("button", {
+            type: "button", className: "button small danger", text: "Stop",
+            on: { click: (event) => stopSwarm(swarmId, "", event.currentTarget) }
+          }));
+        }
+        actions.appendChild(make("button", {
+          type: "button", className: "button small danger", text: "Remove", disabled: Boolean(swarm.active),
+          on: { click: () => removeSwarm(swarmId) }
+        }));
+        list.appendChild(make("div", { className: "list-item" }, [main, actions]));
+      });
+    }
+    const saySwarm = byId("swarm-say-swarm");
+    if (saySwarm) {
+      const current = saySwarm.value;
+      clearNode(saySwarm);
+      swarms.forEach((swarm) => saySwarm.appendChild(make("option", { value: String(swarm.id || ""), text: String(swarm.name || swarm.id) })));
+      if (current && swarms.some((swarm) => String(swarm.id || "") === current)) saySwarm.value = current;
+      else if (swarms.length) saySwarm.value = String(swarms[0].id || "");
+    }
+    syncSwarmSayMembers();
+  };
+
+  const syncSwarmSayMembers = () => {
+    const swarmId = byId("swarm-say-swarm") ? byId("swarm-say-swarm").value : "";
+    const swarm = (swarmHubState.swarms || []).find((item) => String(item.id || "") === swarmId) || null;
+    const members = swarm && Array.isArray(swarm.members) ? swarm.members : [];
+    const from = byId("swarm-say-from");
+    const to = byId("swarm-say-to");
+    if (from) {
+      const current = from.value;
+      clearNode(from);
+      members.forEach((member) => from.appendChild(make("option", { value: String(member.drone_id || ""), text: String(member.agent_name || member.drone_name || member.drone_id) })));
+      if (current && members.some((member) => String(member.drone_id) === current)) from.value = current;
+    }
+    if (to) {
+      const current = to.value;
+      clearNode(to);
+      to.appendChild(make("option", { value: "", text: "All peers" }));
+      members.forEach((member) => to.appendChild(make("option", { value: String(member.drone_id || ""), text: String(member.agent_name || member.drone_name || member.drone_id) })));
+      if (current && members.some((member) => String(member.drone_id) === current)) to.value = current;
+    }
+  };
+
+  const pollSwarm = (swarmId) => {
+    if (swarmPollTimers[swarmId]) window.clearTimeout(swarmPollTimers[swarmId]);
+    const tick = async () => {
+      let stillActive = false;
+      try {
+        await loadDrones();
+        const current = (swarmHubState.swarms || []).find((item) => String(item.id || "") === String(swarmId));
+        stillActive = Boolean(current && current.active);
+      } catch (error) {
+        stillActive = false;
+      }
+      if (stillActive) swarmPollTimers[swarmId] = window.setTimeout(tick, 1500);
+      else delete swarmPollTimers[swarmId];
+    };
+    swarmPollTimers[swarmId] = window.setTimeout(tick, 600);
+  };
+
+  const startSwarm = async (swarmId, droneId, button) => {
+    setError("swarm-error", "");
+    if (button) setBusy(button, true);
+    try {
+      const body = { swarm_id: swarmId };
+      if (droneId) body.drone_id = droneId;
+      await request("/api/drones/swarm/start", { method: "POST", body, timeout: 60000 });
+      toast("Swarm started.");
+      await loadDrones();
+      pollSwarm(swarmId);
+    } catch (error) {
+      setError("swarm-error", friendlyApiError(error, "The swarm could not start."));
+      if (button) setBusy(button, false);
+    }
+  };
+
+  const stopSwarm = async (swarmId, droneId, button) => {
+    setError("swarm-error", "");
+    if (button) setBusy(button, true);
+    try {
+      const body = { swarm_id: swarmId };
+      if (droneId) body.drone_id = droneId;
+      await request("/api/drones/swarm/stop", { method: "POST", body, timeout: 30000 });
+      toast("Stop requested. Drones return home.");
+      await loadDrones();
+      pollSwarm(swarmId);
+    } catch (error) {
+      setError("swarm-error", friendlyApiError(error, "The swarm could not stop."));
+      if (button) setBusy(button, false);
+    }
+  };
+
+  const removeSwarm = async (swarmId) => {
+    setError("swarm-error", "");
+    try {
+      await request("/api/drones/swarm/remove", { method: "POST", body: { swarm_id: swarmId }, timeout: 30000 });
+      toast("Swarm removed.");
+      await loadDrones();
+    } catch (error) {
+      setError("swarm-error", friendlyApiError(error, "The swarm could not be removed."));
+    }
+  };
+
+  const renderHubPersonas = (payload) => {
+    const data = payload && typeof payload === "object" ? payload : {};
+    const hubs = Array.isArray(data.hub_personas) ? data.hub_personas : [];
+    const drones = Array.isArray(data.drones) ? data.drones : [];
+    swarmHubState.hubs = hubs;
+    swarmHubState.drones = drones;
+    const list = byId("hub-list");
+    if (list) {
+      clearNode(list);
+      if (!hubs.length) renderListEmpty(list, "No hubs were returned.");
+      hubs.forEach((hub) => {
+        const hubId = String(hub.hub_id || "");
+        const occupied = Boolean(hub.occupied && hub.agent && hub.agent.name);
+        const detail = occupied
+          ? [
+              hub.agent.role ? String(hub.agent.role) : "",
+              String(Number(hub.memory_count) || 0) + " memory note(s)",
+              hub.source_drone_name ? "home " + String(hub.source_drone_name) + (hub.source_present ? "" : " (offline)") : ""
+            ].filter(Boolean).join(" · ")
+          : "No agent hosted";
+        const actions = make("div", { className: "item-actions" });
+        if (occupied) {
+          actions.appendChild(make("button", {
+            type: "button", className: "button small danger", text: "Remove",
+            on: { click: (event) => removeHubPersona(hubId, event.currentTarget) }
+          }));
+        }
+        list.appendChild(make("div", { className: "list-item" }, [
+          make("div", { className: "item-main" }, [
+            make("strong", { text: String(hub.hub_label || hubId) + (occupied ? " · " + String(hub.agent.name || "Agent") : "") }),
+            make("span", { className: "item-detail", text: detail })
+          ]),
+          actions
+        ]));
+      });
+    }
+    const agentDrones = drones.filter((drone) => drone && drone.agent && drone.agent.name);
+    const spareDrones = drones.filter((drone) => !(drone && drone.agent && drone.agent.name));
+    const fillSelect = (id, items, emptyLabel) => {
+      const select = byId(id);
+      if (!select) return;
+      const current = select.value;
+      clearNode(select);
+      if (!items.length) select.appendChild(make("option", { value: "", text: emptyLabel }));
+      items.forEach((item) => select.appendChild(make("option", { value: item.value, text: item.label })));
+      if (current && items.some((item) => item.value === current)) select.value = current;
+    };
+    fillSelect("hub-host-drone", agentDrones.map((drone) => ({ value: String(drone.id || ""), label: String(drone.name || drone.id) + " · " + String(drone.agent.name) })), "No drone has an agent yet");
+    fillSelect("failover-drone", agentDrones.map((drone) => ({ value: String(drone.id || ""), label: String(drone.name || drone.id) + " · " + String(drone.agent.name) })), "No drone has an agent");
+    const targets = hubs.map((hub) => ({
+      value: "hub:" + String(hub.hub_id || ""),
+      label: "Hub: " + String(hub.hub_label || hub.hub_id) + (hub.occupied && hub.agent ? " (occupied by " + String(hub.agent.name || "Agent") + ")" : " (free)")
+    }));
+    spareDrones.forEach((drone) => targets.push({ value: "drone:" + String(drone.id || ""), label: "Spare drone: " + String(drone.name || drone.id) }));
+    fillSelect("failover-target", targets, "No spare drone or hub");
+    fillSelect("hub-rehome-drone", spareDrones.map((drone) => ({ value: String(drone.id || ""), label: String(drone.name || drone.id) })), "No spare drone");
+    const talkHub = byId("hub-talk-id");
+    if (talkHub && hubs.length) {
+      const current = talkHub.value || "phone";
+      clearNode(talkHub);
+      hubs.forEach((hub) => talkHub.appendChild(make("option", {
+        value: String(hub.hub_id || ""),
+        text: String(hub.hub_label || hub.hub_id) + (hub.occupied && hub.agent ? " · " + String(hub.agent.name || "Agent") : "")
+      })));
+      talkHub.value = hubs.some((hub) => String(hub.hub_id || "") === current) ? current : String(hubs[0].hub_id || "phone");
+    }
+  };
+
+  const removeHubPersona = async (hubId, button) => {
+    setError("drone-hub-error", "");
+    if (button) setBusy(button, true);
+    try {
+      await request("/api/drones/hub/remove", { method: "POST", body: { hub_id: hubId }, timeout: 30000 });
+      toast("Hub agent removed.");
+      await loadDrones();
+    } catch (error) {
+      setError("drone-hub-error", friendlyApiError(error, "The hub agent could not be removed."));
+      if (button) setBusy(button, false);
+    }
+  };
+
+  const stopHubReading = () => {
+    if (typeof fieldStopAudio === "function") {
+      try {
+        fieldStopAudio();
+      } catch (error) {
+        /* nothing to stop */
+      }
+    }
+    const stop = byId("hub-talk-stop-reading");
+    if (stop) stop.hidden = true;
+    setText("hub-talk-status", "");
+  };
+
+  const readHubReply = async (text) => {
+    const spoken = String(text || "").trim();
+    if (!spoken) return;
+    const button = byId("hub-talk-read");
+    const stop = byId("hub-talk-stop-reading");
+    setError("drone-hub-error", "");
+    setBusy(button, true, "Reading…", "Read aloud");
+    setText("hub-talk-status", "Preparing the local voice…");
+    try {
+      const data = await request("/api/field-mode/speech", {
+        method: "POST",
+        body: { text: spoken.slice(0, 2000) },
+        timeout: 60000
+      });
+      const segments = data && Array.isArray(data.segments) ? data.segments : [];
+      if (!data || !data.ok || !segments.length) {
+        setText("hub-talk-status", String((data && (data.detail || data.reason)) || "No local voice is installed on this computer."));
+        return;
+      }
+      if (typeof playFieldAudioSegments !== "function") {
+        setText("hub-talk-status", "Local audio is not available on this page.");
+        return;
+      }
+      if (stop) stop.hidden = false;
+      setText("hub-talk-status", "Reading the reply with the local voice…");
+      playFieldAudioSegments(segments, (reason) => {
+        if (stop) stop.hidden = true;
+        setText("hub-talk-status", reason === "ended" ? "" : "The reply could not be played. The text is shown above.");
+      });
+    } catch (error) {
+      setText("hub-talk-status", friendlyApiError(error, "The reply could not be read aloud."));
+    } finally {
+      setBusy(button, false, "Reading…", "Read aloud");
+    }
+  };
+
+  const hubTalkHubId = () => (byId("hub-talk-id") ? byId("hub-talk-id").value : "phone");
+
+  const renderHubTalkLog = () => {
+    const box = byId("hub-talk-log");
+    if (!box) return;
+    clearNode(box);
+    const hubId = hubTalkHubId();
+    const exchanges = Array.isArray(hubTalkLog[hubId]) ? hubTalkLog[hubId] : [];
+    const readButton = byId("hub-talk-read");
+    if (readButton) readButton.disabled = !exchanges.length;
+    if (!exchanges.length) {
+      renderListEmpty(box, "No hub talk yet. Say hello to the hosted agent.");
+      return;
+    }
+    exchanges.slice(-HUB_TALK_MAX).forEach((exchange) => {
+      const entry = make("div", { className: "talk-entry" });
+      entry.appendChild(make("p", { className: "talk-you", text: "You: " + String(exchange.message || "") }));
+      entry.appendChild(make("p", { className: "talk-drone", text: String(exchange.agentName || "Agent") + ": " + String(exchange.reply || "") }));
+      box.appendChild(entry);
+    });
+  };
+
+  const sendHubTalk = async (event) => {
+    event.preventDefault();
+    setError("hub-talk-error", "");
+    const hubId = hubTalkHubId();
+    const input = byId("hub-talk-message");
+    const message = input ? String(input.value || "").trim() : "";
+    if (!message) {
+      setError("hub-talk-error", "Type a message first, or use Dictate.");
+      return;
+    }
+    const hub = (swarmHubState.hubs || []).find((item) => String(item.hub_id || "") === hubId);
+    if (!hub || !hub.occupied) {
+      setError("hub-talk-error", "Host a drone agent on this hub first.");
+      return;
+    }
+    const button = byId("hub-talk-send");
+    setBusy(button, true, "Talking…", "Talk");
+    try {
+      const data = await request("/api/drones/hub/talk", {
+        method: "POST",
+        body: { hub_id: hubId, message: message.slice(0, 240) },
+        timeout: 120000
+      });
+      const list = Array.isArray(hubTalkLog[hubId]) ? hubTalkLog[hubId] : [];
+      list.push({
+        message,
+        reply: String((data && data.reply) || ""),
+        agentName: String((data && data.agent && data.agent.name) || (hub.agent && hub.agent.name) || "Agent")
+      });
+      hubTalkLog[hubId] = list.slice(-HUB_TALK_MAX);
+      if (input) input.value = "";
+      renderHubTalkLog();
+      if (data && data.reason) setText("hub-talk-status", String(data.reason));
+    } catch (error) {
+      setError("hub-talk-error", friendlyApiError(error, "The hub agent could not answer."));
+    } finally {
+      setBusy(button, false, "Talking…", "Talk");
+    }
+  };
+
   const bindDrones = () => {
     const telemetryForm = byId("drone-telemetry-read-form");
     if (telemetryForm) telemetryForm.addEventListener("submit", readDroneTelemetry);
@@ -2255,4 +2623,171 @@
     if (runScenarios) runScenarios.addEventListener("click", runPracticeScenarios);
     const stopAutofly = byId("autofly-stop");
     if (stopAutofly) stopAutofly.addEventListener("click", stopAutoflyRun);
+    const swarmForm = byId("swarm-form");
+    if (swarmForm) swarmForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      setError("swarm-error", "");
+      const pick = byId("swarm-drones");
+      const droneIds = pick ? Array.from(pick.selectedOptions || []).map((option) => option.value).filter(Boolean) : [];
+      if (droneIds.length < 2) {
+        setError("swarm-error", "Pick at least two drones for a swarm.");
+        return;
+      }
+      const button = byId("swarm-create-button");
+      setBusy(button, true, "Creating…", "Create swarm");
+      try {
+        await request("/api/drones/swarm/create", {
+          method: "POST",
+          body: {
+            name: byId("swarm-name") ? byId("swarm-name").value.trim() : "",
+            mode: byId("swarm-mode") ? byId("swarm-mode").value : "sync",
+            goal: byId("swarm-goal") ? byId("swarm-goal").value.trim() : "",
+            drone_ids: droneIds
+          },
+          timeout: 30000
+        });
+        if (byId("swarm-name")) byId("swarm-name").value = "";
+        if (byId("swarm-goal")) byId("swarm-goal").value = "";
+        toast("Swarm created.");
+        await loadDrones();
+      } catch (error) {
+        setError("swarm-error", friendlyApiError(error, "The swarm could not be created."));
+      } finally {
+        setBusy(button, false, "Creating…", "Create swarm");
+      }
+    });
+    const swarmSaySwarm = byId("swarm-say-swarm");
+    if (swarmSaySwarm) swarmSaySwarm.addEventListener("change", syncSwarmSayMembers);
+    const swarmSayForm = byId("swarm-say-form");
+    if (swarmSayForm) swarmSayForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      setError("swarm-error", "");
+      const swarmId = byId("swarm-say-swarm") ? byId("swarm-say-swarm").value : "";
+      const droneId = byId("swarm-say-from") ? byId("swarm-say-from").value : "";
+      const toId = byId("swarm-say-to") ? byId("swarm-say-to").value : "";
+      const text = byId("swarm-say-text") ? byId("swarm-say-text").value.trim() : "";
+      if (!swarmId || !droneId) {
+        setError("swarm-error", "Create a swarm and pick a member drone first.");
+        return;
+      }
+      if (!text) {
+        setError("swarm-error", "Type a message for the swarm.");
+        return;
+      }
+      const body = { swarm_id: swarmId, drone_id: droneId, text: text.slice(0, 240) };
+      if (toId) body.to_drone_id = toId;
+      const button = byId("swarm-say-button");
+      setBusy(button, true, "Sending…", "Send to swarm");
+      try {
+        await request("/api/drones/swarm/say", { method: "POST", body, timeout: 30000 });
+        if (byId("swarm-say-text")) byId("swarm-say-text").value = "";
+        toast("Message sent to the swarm.");
+        await loadDrones();
+      } catch (error) {
+        setError("swarm-error", friendlyApiError(error, "The swarm message could not be sent."));
+      } finally {
+        setBusy(button, false, "Sending…", "Send to swarm");
+      }
+    });
+    const hubHostForm = byId("hub-host-form");
+    if (hubHostForm) hubHostForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      setError("drone-hub-error", "");
+      const hubId = byId("hub-host-id") ? byId("hub-host-id").value : "phone";
+      const droneId = byId("hub-host-drone") ? byId("hub-host-drone").value : "";
+      if (!droneId) {
+        setError("drone-hub-error", "Give a drone an agent first, then host it on a hub.");
+        return;
+      }
+      const button = byId("hub-host-button");
+      setBusy(button, true, "Hosting…", "Host on hub");
+      try {
+        await request("/api/drones/hub/host", { method: "POST", body: { hub_id: hubId, drone_id: droneId }, timeout: 30000 });
+        toast("Agent hosted on the hub with its memory.");
+        await loadDrones();
+      } catch (error) {
+        setError("drone-hub-error", friendlyApiError(error, "The agent could not be hosted on that hub."));
+      } finally {
+        setBusy(button, false, "Hosting…", "Host on hub");
+      }
+    });
+    const failoverForm = byId("failover-form");
+    if (failoverForm) failoverForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      setError("drone-hub-error", "");
+      const droneId = byId("failover-drone") ? byId("failover-drone").value : "";
+      const target = byId("failover-target") ? byId("failover-target").value : "";
+      if (!droneId) {
+        setError("drone-hub-error", "Pick a drone with an agent to move.");
+        return;
+      }
+      if (!target) {
+        setError("drone-hub-error", "Add a spare drone or free a hub first, then try failover.");
+        return;
+      }
+      const body = { drone_id: droneId, replace: Boolean(byId("failover-replace") && byId("failover-replace").checked) };
+      const separator = target.indexOf(":");
+      const kind = separator >= 0 ? target.slice(0, separator) : "";
+      const value = separator >= 0 ? target.slice(separator + 1) : target;
+      if (kind === "hub") body.hub_id = value;
+      else body.target_drone_id = value;
+      const button = byId("failover-button");
+      setBusy(button, true, "Moving…", "Move agent (failover)");
+      try {
+        await request("/api/drones/agent/failover", { method: "POST", body, timeout: 30000 });
+        toast("Agent moved with its latest memory.");
+        await loadDrones();
+      } catch (error) {
+        setError("drone-hub-error", friendlyApiError(error, "The agent could not move to that target."));
+      } finally {
+        setBusy(button, false, "Moving…", "Move agent (failover)");
+      }
+    });
+    const hubRehomeForm = byId("hub-rehome-form");
+    if (hubRehomeForm) hubRehomeForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      setError("drone-hub-error", "");
+      const hubId = byId("hub-rehome-hub") ? byId("hub-rehome-hub").value : "phone";
+      const droneId = byId("hub-rehome-drone") ? byId("hub-rehome-drone").value : "";
+      if (!droneId) {
+        setError("drone-hub-error", "Add a spare drone with no agent first.");
+        return;
+      }
+      const button = byId("hub-rehome-button");
+      setBusy(button, true, "Moving…", "Move agent to spare drone");
+      try {
+        await request("/api/drones/hub/rehome", { method: "POST", body: { hub_id: hubId, target_drone_id: droneId }, timeout: 30000 });
+        toast("Agent moved from the hub to the spare drone.");
+        await loadDrones();
+      } catch (error) {
+        setError("drone-hub-error", friendlyApiError(error, "The hub agent could not move to that drone."));
+      } finally {
+        setBusy(button, false, "Moving…", "Move agent to spare drone");
+      }
+    });
+    const hubTalkForm = byId("hub-talk-form");
+    if (hubTalkForm) hubTalkForm.addEventListener("submit", sendHubTalk);
+    const hubTalkRead = byId("hub-talk-read");
+    if (hubTalkRead) hubTalkRead.addEventListener("click", () => {
+      const hubId = hubTalkHubId();
+      const exchanges = Array.isArray(hubTalkLog[hubId]) ? hubTalkLog[hubId] : [];
+      const last = exchanges.length ? exchanges[exchanges.length - 1] : null;
+      if (!last || !last.reply) {
+        setError("drone-hub-error", "Talk with the hub agent first, then read the reply aloud.");
+        return;
+      }
+      readHubReply(last.reply);
+    });
+    const hubTalkHub = byId("hub-talk-id");
+    if (hubTalkHub) hubTalkHub.addEventListener("change", renderHubTalkLog);
+    const hubTalkStop = byId("hub-talk-stop-reading");
+    if (hubTalkStop) hubTalkStop.addEventListener("click", stopHubReading);
+    const hubTalkClear = byId("hub-talk-clear");
+    if (hubTalkClear) hubTalkClear.addEventListener("click", () => {
+      hubTalkLog[hubTalkHubId()] = [];
+      setError("hub-talk-error", "");
+      stopHubReading();
+      renderHubTalkLog();
+    });
+    window.addEventListener("pagehide", stopHubReading);
   };

@@ -96,6 +96,7 @@ from .drone_agent import DroneAgentError, DroneAgents, normalize_surroundings
 from .drone_autopilot import DroneAutopilot, DroneAutopilotError
 from .drone_center import DroneCenter, DroneError
 from .drone_watch import DEFAULT_COOLDOWN_S, DroneWatchError, DroneWatches
+from .drone_swarm import DroneSwarms, HubPersonas, SwarmError
 from .drone_runs import DroneRunError, DroneRunRegistry
 from .drone_telemetry import (
     DroneTelemetryError,
@@ -871,6 +872,24 @@ class ControlCenterApp:
             watches=self.drone_watches,
         )
         self.drone_runs = DroneRunRegistry()
+        self._single_flight_lock = threading.Lock()
+        self._single_flight_drones: set = set()
+        self.hub_personas = HubPersonas(
+            self.root,
+            drones=self.drones,
+            agents=self.drone_agents,
+            clock=self.clock,
+        )
+        self.drone_swarms = DroneSwarms(
+            self.root,
+            drones=self.drones,
+            agents=self.drone_agents,
+            autopilot=self.autopilot,
+            security=self.security,
+            personas=self.hub_personas,
+            single_busy=self._single_flight_busy,
+            clock=self.clock,
+        )
         self.library = (
             library if library is not None else ControlLibrary(self.root, config=self.config)
         )
@@ -1042,6 +1061,11 @@ class ControlCenterApp:
             if "no security event has that id" in message.lower():
                 return self._error(404, message)
             return self._error(400, message)
+        if isinstance(exc, SwarmError):
+            status = int(getattr(exc, "status", 400) or 400)
+            if status < 400 or status > 599:
+                status = 400
+            return self._error(status, str(exc))
         if isinstance(exc, DroneRunError):
             message = str(exc)
             lowered = message.lower()
@@ -2705,6 +2729,14 @@ class ControlCenterApp:
             catalog = self.drone_agents.catalog()
         except Exception:  # noqa: BLE001 - the catalog is static, keep the list usable
             catalog = {"styles": [], "kinds": [], "guides": []}
+        try:
+            swarm_views = self.drone_swarms.views()
+        except Exception:  # noqa: BLE001 - keep the drone list usable
+            swarm_views = []
+        try:
+            hub_data = self.hub_personas.views()
+        except Exception:  # noqa: BLE001 - keep the drone list usable
+            hub_data = {"hubs": [], "hub_catalog": [], "failovers": []}
         return {
             "ok": True,
             "drones": merged_drones,
@@ -2715,6 +2747,11 @@ class ControlCenterApp:
             "watch_catalog": self.drone_watches.catalog(),
             "run": self.drone_runs.latest(),
             "run_active": self.drone_runs.active(),
+            "swarms": swarm_views,
+            "swarm_catalog": self.drone_swarms.catalog(),
+            "hub_personas": hub_data.get("hubs", []),
+            "hub_catalog": hub_data.get("hub_catalog", []),
+            "failovers": hub_data.get("failovers", []),
         }
 
     def _get_drone_autopilot_run(self, query: Optional[str]) -> Dict[str, Any]:
@@ -2838,6 +2875,17 @@ class ControlCenterApp:
             "/api/drones/watch/add": self._post_drone_watch_add,
             "/api/drones/watch/remove": self._post_drone_watch_remove,
             "/api/drones/watch/check": self._post_drone_watch_check,
+            "/api/drones/swarm/create": self._post_drone_swarm_create,
+            "/api/drones/swarm/remove": self._post_drone_swarm_remove,
+            "/api/drones/swarm/mission": self._post_drone_swarm_mission,
+            "/api/drones/swarm/start": self._post_drone_swarm_start,
+            "/api/drones/swarm/stop": self._post_drone_swarm_stop,
+            "/api/drones/swarm/say": self._post_drone_swarm_say,
+            "/api/drones/hub/host": self._post_drone_hub_host,
+            "/api/drones/hub/remove": self._post_drone_hub_remove,
+            "/api/drones/hub/talk": self._post_drone_hub_talk,
+            "/api/drones/hub/rehome": self._post_drone_hub_rehome,
+            "/api/drones/agent/failover": self._post_drone_agent_failover,
             "/api/library/import": self._post_library_import,
             "/api/library/search": self._post_library_search,
             "/api/library/read": self._post_library_read,
@@ -5149,24 +5197,126 @@ class ControlCenterApp:
         drone = self.drones.update_drone(drone_id.strip(), **fields)
         return 200, {"ok": True, "drone": drone}
 
+    def _single_flight_busy(self, drone_id: str) -> bool:
+        """Return True when a single auto-fly request is flying this drone."""
+        if not drone_id:
+            return False
+        with self._single_flight_lock:
+            if drone_id in self._single_flight_drones:
+                return True
+        try:
+            if not self.drone_runs.active():
+                return False
+            run = self.drone_runs.latest()
+        except Exception:  # noqa: BLE001 - the guard is best effort
+            return False
+        if not isinstance(run, Mapping) or run.get("state") != "running":
+            return False
+        mission_id = str(run.get("mission_id") or "")
+        if not mission_id:
+            return False
+        try:
+            mission = self.drones.get_mission(mission_id)
+        except DroneError:
+            return False
+        return mission.get("drone_id") == drone_id
+
+    def _preserve_agent_before_remove(self, drone_id: str) -> Tuple[str, str]:
+        """Keep a removed drone's agent on a free hub or spare drone first."""
+        try:
+            hubs = self.hub_personas.views().get("hubs") or []
+        except Exception:  # noqa: BLE001 - try a spare drone below
+            hubs = []
+        for hub in reversed(hubs):
+            hub_id = str(hub.get("hub_id") or "")
+            if not hub_id:
+                continue
+            source = str(hub.get("source_drone_id") or "")
+            if hub.get("occupied") and source != drone_id:
+                continue
+            try:
+                self.hub_personas.host_agent(hub_id, drone_id)
+                return "hub", hub_id
+            except Exception:  # noqa: BLE001 - try the next hub or a spare drone
+                continue
+        try:
+            source_name = str(self.drones.get_drone(drone_id).get("name") or drone_id)
+            exported = self.drone_agents.export_agent(drone_id)
+        except (DroneError, DroneAgentError):
+            source_name = drone_id
+            exported = None
+        if exported is not None:
+            try:
+                drones = self.drones.list_drones()
+            except Exception:  # noqa: BLE001
+                drones = []
+            for drone in drones if isinstance(drones, list) else []:
+                if not isinstance(drone, Mapping):
+                    continue
+                spare_id = str(drone.get("id") or "")
+                if not spare_id or spare_id == drone_id:
+                    continue
+                try:
+                    if self.drone_agents.get_agent(spare_id):
+                        continue
+                except DroneAgentError:
+                    continue
+                if self.drone_swarms.drone_busy(spare_id) or self._single_flight_busy(spare_id):
+                    continue
+                try:
+                    self.drone_agents.import_agent(
+                        spare_id,
+                        exported,
+                        extra_memory=f"Took over from {source_name} after it was removed.",
+                    )
+                    return "drone", spare_id
+                except DroneAgentError:
+                    continue
+        raise SwarmError(
+            "to keep this drone's agent, free a hub or add a spare drone; the drone was not removed",
+            409,
+        )
+
     def _post_drone_remove(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         if set(body) != {"id"}:
             raise RequestError("id is required")
         drone_id = body.get("id")
         if not isinstance(drone_id, str) or not drone_id.strip():
             raise RequestError("a drone id is required")
-        removed = self.drones.remove_drone(drone_id.strip())
+        clean_id = drone_id.strip()
+        preserved_hub = ""
+        preserved_drone = ""
+        try:
+            has_agent = bool(self.drone_agents.get_agent(clean_id))
+        except DroneAgentError:
+            has_agent = False
+        if has_agent:
+            kind, target_id = self._preserve_agent_before_remove(clean_id)
+            if kind == "hub":
+                preserved_hub = target_id
+            elif kind == "drone":
+                preserved_drone = target_id
+        removed = self.drones.remove_drone(clean_id)
         if not removed:
             return self._error(404, "no saved drone with that id")
         try:
-            self.drone_agents.remove_for_drone(drone_id.strip())
+            self.drone_swarms.remove_for_drone(clean_id)
+        except SwarmError:
+            pass
+        try:
+            self.drone_agents.remove_for_drone(clean_id)
         except DroneAgentError:
             pass
         try:
-            self.drone_watches.remove_for_drone(drone_id.strip())
+            self.drone_watches.remove_for_drone(clean_id)
         except DroneWatchError:
             pass
-        return 200, {"ok": True, "removed": True}
+        out: Dict[str, Any] = {"ok": True, "removed": True}
+        if preserved_hub:
+            out["preserved_on_hub"] = preserved_hub
+        if preserved_drone:
+            out["preserved_on_drone"] = preserved_drone
+        return 200, out
 
     def _post_drone_telemetry(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         if set(body) != {"id"}:
@@ -5379,6 +5529,11 @@ class ControlCenterApp:
             raise RequestError("confirm must be true or false")
         if self.drone_runs.active():
             raise DroneRunError("AI auto-fly is already running; wait for it to finish")
+        mission = self.drones.get_mission(mission_id.strip())
+        if self.drone_swarms.drone_busy(mission.get("drone_id")):
+            raise DroneRunError(
+                "AI auto-fly is already running for that drone; it is flying in a swarm"
+            )
         paused = self._check_heavy_job()
         if paused:
             return paused
@@ -5387,15 +5542,22 @@ class ControlCenterApp:
             provider = self._workbench_ai_provider()
         except Exception:  # noqa: BLE001 - the fixed safety rules can still fly
             provider = None
-        result = self.autopilot.auto_fly_mission(
-            mission_id.strip(),
-            confirm=confirm,
-            provider=provider,
-            replies=body.get("replies"),
-            task_data=body.get("task_data", ""),
-            surroundings=body.get("surroundings"),
-            telemetry=body.get("telemetry"),
-        )
+        flight_drone_id = str(mission.get("drone_id") or "")
+        with self._single_flight_lock:
+            self._single_flight_drones.add(flight_drone_id)
+        try:
+            result = self.autopilot.auto_fly_mission(
+                mission_id.strip(),
+                confirm=confirm,
+                provider=provider,
+                replies=body.get("replies"),
+                task_data=body.get("task_data", ""),
+                surroundings=body.get("surroundings"),
+                telemetry=body.get("telemetry"),
+            )
+        finally:
+            with self._single_flight_lock:
+                self._single_flight_drones.discard(flight_drone_id)
         if provider is not None:
             self._remember_chat_source(provider)
         out = copy.deepcopy(result) if isinstance(result, dict) else {}
@@ -5602,6 +5764,14 @@ class ControlCenterApp:
             raise RequestError("confirm must be true or false")
         if confirm:
             raise RequestError("only simulator runs can start a live run")
+        try:
+            mission = self.drones.get_mission(mission_id.strip())
+        except DroneError:
+            mission = None
+        if mission is not None and self.drone_swarms.drone_busy(mission.get("drone_id")):
+            raise DroneRunError(
+                "AI auto-fly is already running for that drone; it is flying in a swarm"
+            )
         if body.get("surroundings") is not None:
             try:
                 normalize_surroundings(body.get("surroundings"), simulated=True)
@@ -5795,6 +5965,197 @@ class ControlCenterApp:
         self._remember_chat_source(provider)
         out = copy.deepcopy(result) if isinstance(result, dict) else {}
         out["ok"] = True
+        return 200, out
+
+    # -- drone swarms, hub personalities, and failover -------------------
+    def _post_drone_swarm_create(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"name", "drone_ids", "mode", "goal"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown swarm field: " + ", ".join(unknown))
+        swarm = self.drone_swarms.create_swarm(
+            body.get("name", ""),
+            body.get("drone_ids"),
+            mode=body.get("mode", "sync"),
+            goal=body.get("goal", ""),
+        )
+        return 200, {
+            "ok": True,
+            "swarm": swarm,
+            "swarms": self.drone_swarms.views(),
+        }
+
+    def _post_drone_swarm_remove(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"swarm_id"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown swarm field: " + ", ".join(unknown))
+        swarm_id = body.get("swarm_id")
+        if not isinstance(swarm_id, str) or not swarm_id.strip():
+            raise RequestError("swarm_id is required")
+        self.drone_swarms.remove_swarm(swarm_id.strip())
+        return 200, {
+            "ok": True,
+            "removed": True,
+            "swarms": self.drone_swarms.views(),
+        }
+
+    def _post_drone_swarm_mission(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"swarm_id", "drone_id", "mission_id"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown swarm field: " + ", ".join(unknown))
+        swarm = self.drone_swarms.assign_mission(
+            body.get("swarm_id"), body.get("drone_id"), body.get("mission_id")
+        )
+        return 200, {"ok": True, "swarm": swarm}
+
+    def _post_drone_swarm_start(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"swarm_id", "drone_id", "task_data", "surroundings"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown swarm field: " + ", ".join(unknown))
+        drone_id = body.get("drone_id")
+        if drone_id is not None and not isinstance(drone_id, str):
+            raise RequestError("drone_id must be text")
+        paused = self._check_heavy_job()
+        if paused:
+            return paused
+        provider: Any = None
+        try:
+            provider = self._workbench_ai_provider()
+        except Exception:  # noqa: BLE001 - the fixed safety rules can still fly
+            provider = None
+        swarm = self.drone_swarms.start_swarm(
+            body.get("swarm_id"),
+            drone_id=drone_id,
+            provider=provider,
+            task_data=body.get("task_data", ""),
+            surroundings=body.get("surroundings"),
+        )
+        if provider is not None:
+            self._remember_chat_source(provider)
+        return 200, {
+            "ok": True,
+            "swarm": swarm,
+            "swarms": self.drone_swarms.views(),
+        }
+
+    def _post_drone_swarm_stop(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"swarm_id", "drone_id"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown swarm field: " + ", ".join(unknown))
+        drone_id = body.get("drone_id")
+        if drone_id is not None and not isinstance(drone_id, str):
+            raise RequestError("drone_id must be text")
+        swarm = self.drone_swarms.stop_swarm(body.get("swarm_id"), drone_id)
+        return 200, {"ok": True, "swarm": swarm}
+
+    def _post_drone_swarm_say(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"swarm_id", "drone_id", "text", "to_drone_id"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown swarm field: " + ", ".join(unknown))
+        result = self.drone_swarms.say(
+            body.get("swarm_id"),
+            body.get("drone_id"),
+            body.get("text"),
+            body.get("to_drone_id"),
+        )
+        return 200, result
+
+    def _post_drone_hub_host(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"hub_id", "drone_id"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown hub field: " + ", ".join(unknown))
+        hub = self.hub_personas.host_agent(body.get("hub_id"), body.get("drone_id"))
+        return 200, {
+            "ok": True,
+            "hub": hub,
+            "hubs": self.hub_personas.views().get("hubs", []),
+        }
+
+    def _post_drone_hub_remove(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"hub_id"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown hub field: " + ", ".join(unknown))
+        removed = self.hub_personas.remove_persona(body.get("hub_id"))
+        return 200, {
+            "ok": True,
+            "removed": removed,
+            "hubs": self.hub_personas.views().get("hubs", []),
+        }
+
+    def _post_drone_hub_talk(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"hub_id", "message", "surroundings"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown hub talk field: " + ", ".join(unknown))
+        paused = self._check_heavy_job()
+        if paused:
+            return paused
+        try:
+            provider = self._workbench_ai_provider()
+        except Exception as exc:  # noqa: BLE001 - report the missing local model
+            detail = _safe_message(exc)
+            message = (
+                "Talking with the hub agent needs the local model. Start the embedded "
+                "model first, or enable the loopback local-model endpoint or trusted LAN peer."
+            )
+            if detail and detail != "request failed":
+                message += " (" + detail + ")"
+            return self._error(503, message)
+        result = self.hub_personas.talk(
+            body.get("hub_id"),
+            body.get("message"),
+            provider=provider,
+            surroundings=body.get("surroundings"),
+        )
+        self._remember_chat_source(provider)
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out["ok"] = True
+        return 200, out
+
+    def _post_drone_agent_failover(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"drone_id", "target_drone_id", "hub_id", "replace"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown failover field: " + ", ".join(unknown))
+        drone_id = body.get("drone_id")
+        if not isinstance(drone_id, str) or not drone_id.strip():
+            raise RequestError("drone_id is required")
+        target = body.get("target_drone_id")
+        hub_id = body.get("hub_id")
+        if target is not None and not isinstance(target, str):
+            raise RequestError("target_drone_id must be text")
+        if hub_id is not None and not isinstance(hub_id, str):
+            raise RequestError("hub_id must be text")
+        result = self.hub_personas.failover(
+            drone_id.strip(),
+            target_drone_id=target,
+            hub_id=hub_id,
+            replace=body.get("replace", False),
+        )
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out["hubs"] = self.hub_personas.views().get("hubs", [])
+        return 200, out
+
+    def _post_drone_hub_rehome(self, body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        allowed = {"hub_id", "target_drone_id", "replace"}
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise RequestError("unknown hub rehome field: " + ", ".join(unknown))
+        target = body.get("target_drone_id")
+        if not isinstance(target, str) or not target.strip():
+            raise RequestError("target_drone_id is required")
+        result = self.hub_personas.rehome_from_hub(
+            body.get("hub_id"), target.strip(), replace=body.get("replace", False)
+        )
+        out = copy.deepcopy(result) if isinstance(result, dict) else {}
+        out["hubs"] = self.hub_personas.views().get("hubs", [])
         return 200, out
 
     # -- finding follow-up actions ---------------------------------------

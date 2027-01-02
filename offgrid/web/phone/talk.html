@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101114">
+  <meta name="color-scheme" content="dark">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Hub agent">
+  <title>Hub agent · OffGrid</title>
+  <link rel="icon" href="../icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="../icon-192.png">
+  <link rel="stylesheet" href="./talk.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">OG</span>
+      <div>
+        <strong>Hub agent</strong>
+        <small>phone hub talk</small>
+      </div>
+    </div>
+    <div class="top-actions">
+      <a class="icon-button" href="../" aria-label="Back to OffGrid Home">Home</a>
+    </div>
+  </header>
+
+  <main class="page">
+    <p id="talk-error" class="error" role="alert" hidden></p>
+
+    <section class="card persona-card" aria-labelledby="persona-title">
+      <div class="card-head">
+        <h1 id="persona-title">Phone hub</h1>
+        <span id="persona-state" class="pill">Loading</span>
+      </div>
+      <p id="persona-name" class="persona-name">Checking for a hosted agent…</p>
+      <p id="persona-role" class="muted" hidden></p>
+      <p id="persona-meta" class="hint" hidden></p>
+    </section>
+
+    <section class="card talk-card" aria-labelledby="talk-title">
+      <div class="card-head">
+        <h2 id="talk-title">Talk</h2>
+        <button id="talk-clear" class="secondary small" type="button">Clear</button>
+      </div>
+      <div id="talk-transcript" class="transcript" aria-live="polite">
+        <p class="hint" id="talk-empty">Host a drone agent on the phone hub in OffGrid Studio, then say hello here.</p>
+      </div>
+      <form id="talk-form" class="talk-form" autocomplete="off">
+        <label for="talk-message">Message</label>
+        <textarea id="talk-message" rows="2" maxlength="240" placeholder="Ask how the drone is doing"></textarea>
+        <div class="talk-actions">
+          <button id="talk-dictate" class="secondary" type="button" aria-pressed="false">Dictate</button>
+          <button id="talk-send" type="submit">Send</button>
+        </div>
+      </form>
+      <div class="read-row">
+        <label class="check"><input id="talk-read-aloud" type="checkbox" checked> Read replies aloud</label>
+        <button id="talk-stop-reading" class="secondary small" type="button" hidden>Stop reading</button>
+      </div>
+      <p id="talk-status" class="hint" role="status" aria-live="polite"></p>
+    </section>
+
+    <p class="privacy">The hub agent answers with the local model on your OffGrid hub. Dictation and read-aloud use your browser's speech features, which can use a cloud speech service on some phones. Your typed text and the agent's memory stay on your own network.</p>
+  </main>
+
+  <script src="./talk.js" defer></script>
+</body>
+</html>

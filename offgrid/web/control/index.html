@@ -1104,6 +1104,125 @@
                   <p id="drone-talk-error" class="error" role="alert" hidden></p>
                 </form>
                 <div id="drone-talk-log" class="talk-log" aria-live="polite"></div>
+                <h4>Drone swarms</h4>
+                <p class="muted small">Let two to six drones fly at the same time, in sync or on their own, and share short messages. A swarm uses each drone's assigned mission, or its latest planned mission.</p>
+                <p id="swarm-error" class="error" role="alert" hidden></p>
+                <form id="swarm-form" class="stack-form">
+                  <div class="form-row">
+                    <div>
+                      <label for="swarm-name">Swarm name <span class="muted">(optional)</span></label>
+                      <input id="swarm-name" type="text" maxlength="60" placeholder="North fence team">
+                    </div>
+                    <div>
+                      <label for="swarm-mode">Mode</label>
+                      <select id="swarm-mode">
+                        <option value="sync">In sync</option>
+                        <option value="independent">On their own</option>
+                      </select>
+                    </div>
+                  </div>
+                  <label for="swarm-goal">Shared goal <span class="muted">(optional)</span></label>
+                  <input id="swarm-goal" type="text" maxlength="400" placeholder="Check the north fence">
+                  <label for="swarm-drones">Drones <span class="muted">(Ctrl or Cmd click to pick two or more)</span></label>
+                  <select id="swarm-drones" multiple size="3"></select>
+                  <button id="swarm-create-button" type="submit" class="button small secondary">Create swarm</button>
+                </form>
+                <div id="swarm-list" class="list-stack" aria-live="polite"></div>
+                <form id="swarm-say-form" class="stack-form">
+                  <div class="form-row">
+                    <div>
+                      <label for="swarm-say-swarm">Swarm</label>
+                      <select id="swarm-say-swarm"></select>
+                    </div>
+                    <div>
+                      <label for="swarm-say-from">From drone</label>
+                      <select id="swarm-say-from"></select>
+                    </div>
+                    <div>
+                      <label for="swarm-say-to">To <span class="muted">(optional)</span></label>
+                      <select id="swarm-say-to"><option value="">All peers</option></select>
+                    </div>
+                  </div>
+                  <label for="swarm-say-text">Message to peers</label>
+                  <input id="swarm-say-text" type="text" maxlength="240" placeholder="North gate is clear">
+                  <button id="swarm-say-button" type="submit" class="button small secondary">Send to swarm</button>
+                </form>
+                <h4>Hub presence and failover</h4>
+                <p class="muted small">Keep an agent's personality and memory on the phone hub or this hub, or move it to a spare drone with its latest memory if a drone goes down. Removing a drone with an agent also saves it on a free hub.</p>
+                <p id="drone-hub-error" class="error" role="alert" hidden></p>
+                <div id="hub-list" class="list-stack" aria-live="polite"></div>
+                <form id="hub-host-form" class="stack-form">
+                  <div class="form-row">
+                    <div>
+                      <label for="hub-host-id">Hub</label>
+                      <select id="hub-host-id">
+                        <option value="phone">Phone hub</option>
+                        <option value="studio">This hub (studio)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="hub-host-drone">Drone agent</label>
+                      <select id="hub-host-drone"></select>
+                    </div>
+                  </div>
+                  <button id="hub-host-button" type="submit" class="button small secondary">Host on hub</button>
+                </form>
+                <form id="failover-form" class="stack-form">
+                  <div class="form-row">
+                    <div>
+                      <label for="failover-drone">Drone that went down</label>
+                      <select id="failover-drone"></select>
+                    </div>
+                    <div>
+                      <label for="failover-target">Failover target</label>
+                      <select id="failover-target"></select>
+                    </div>
+                  </div>
+                  <label><input id="failover-replace" type="checkbox"> Replace an existing agent on the target</label>
+                  <button id="failover-button" type="submit" class="button small secondary">Move agent (failover)</button>
+                </form>
+                <form id="hub-rehome-form" class="stack-form">
+                  <div class="form-row">
+                    <div>
+                      <label for="hub-rehome-hub">Hosted hub agent</label>
+                      <select id="hub-rehome-hub">
+                        <option value="phone">Phone hub</option>
+                        <option value="studio">This hub (studio)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="hub-rehome-drone">Spare drone</label>
+                      <select id="hub-rehome-drone"></select>
+                    </div>
+                  </div>
+                  <button id="hub-rehome-button" type="submit" class="button small secondary">Move agent to spare drone</button>
+                </form>
+                <h4>Talk to a hub agent</h4>
+                <p class="muted small">Talk with a hosted personality through the local model. Read aloud uses the local voice on this computer. For dictation, open the Talk page on the phone hub or use your computer's dictation key.</p>
+                <form id="hub-talk-form" class="stack-form">
+                  <div class="form-row">
+                    <div>
+                      <label for="hub-talk-id">Hub</label>
+                      <select id="hub-talk-id">
+                        <option value="phone">Phone hub</option>
+                        <option value="studio">This hub (studio)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="hub-talk-message">Message</label>
+                      <input id="hub-talk-message" type="text" maxlength="240" autocomplete="off" placeholder="How is the north gate?">
+                    </div>
+                  </div>
+                  <div class="button-row wrap">
+                    <button id="hub-talk-send" type="submit" class="button small primary">Talk</button>
+                    <button id="hub-talk-read" type="button" class="button small secondary" disabled>Read aloud</button>
+                    <button id="hub-talk-stop-reading" type="button" class="button small secondary" hidden>Stop reading</button>
+                    <button id="hub-talk-clear" type="button" class="button small secondary">Clear</button>
+                  </div>
+                  <p id="hub-talk-status" class="muted small" role="status" aria-live="polite"></p>
+                  <p id="hub-talk-error" class="error" role="alert" hidden></p>
+                </form>
+                <div id="hub-talk-log" class="talk-log" aria-live="polite"></div>
                 <h4>Build and install guides</h4>
                 <p class="muted small">OffGrid suggests only safe, local sensors. Remove the props and test on the bench. Add a sense on the drone after you install it.</p>
                 <div id="agent-guides" class="list-stack"></div>
