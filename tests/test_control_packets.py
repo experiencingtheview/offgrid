@@ -59,6 +59,7 @@ class FieldPacketTests(unittest.TestCase):
         self.assertEqual(kinds.count("card"), len(emergency_cards()))
         self.assertEqual(kinds.count("checklist"), len(field_checklists()))
         self.assertIn("FIRST AID", packet["text"])
+        self.assertIn("Part 107 quick list", packet["text"])
         self.assertIn("Water", packet["markdown"])
         self.assertIn("<!doctype html>", packet["html"])
         self.assertIn("@media print", packet["html"])

@@ -48,8 +48,19 @@ def _ws_raw(root, *argv):
     return code, data
 
 
+PREFLIGHT_FLAGS = [
+    "--check-plan-limits", "yes",
+    "--check-wind-gust", "yes",
+    "--check-airspace", "yes",
+    "--check-people-drop-zone", "yes",
+    "--check-payload-mount", "yes",
+    "--check-battery", "yes",
+    "--check-failsafe", "yes",
+]
+
+
 def _confirm(root, kind="deploy", run_id=""):
-    argv = ["drone-repeater", "launch-confirm", "--for", kind, "--confirmed", "yes"]
+    argv = ["drone-repeater", "launch-confirm", "--for", kind, *PREFLIGHT_FLAGS]
     if run_id:
         argv += ["--run", str(run_id)]
     code, data = _ws_raw(root, *argv)
@@ -417,7 +428,7 @@ class PlanTests(unittest.TestCase):
                 "optical-flow,landmark,mesh",
             )
             self.assertEqual(code, 0, data)
-            self.assertEqual(data["warnings"], [])
+            self.assertTrue(any("site survey" in row for row in data["warnings"]))
             code, data = _ws(
                 root,
                 "drone-repeater",
@@ -1527,7 +1538,7 @@ class LaunchGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             code, data = _ws_raw(
-                root, "drone-repeater", "launch-confirm", "--confirmed", "yes"
+                root, "drone-repeater", "launch-confirm", *PREFLIGHT_FLAGS
             )
             self.assertEqual(code, 1, data)
             self.assertTrue(data["refused"])
@@ -1547,8 +1558,7 @@ class LaunchGateTests(unittest.TestCase):
                 "launch-confirm",
                 "--for",
                 "sideways",
-                "--confirmed",
-                "yes",
+                *PREFLIGHT_FLAGS,
             )
             self.assertEqual(code, 2, data)
             self.assertIn("launch confirmation kind must be one of", data["error"])
@@ -1613,8 +1623,7 @@ class LaunchGateTests(unittest.TestCase):
                 "launch-confirm",
                 "--for",
                 "retrieve",
-                "--confirmed",
-                "yes",
+                *PREFLIGHT_FLAGS,
             )
             self.assertEqual(code, 0, data)
             confirmation = data["launch_confirmation"]
@@ -1646,8 +1655,7 @@ class LaunchGateTests(unittest.TestCase):
                 "launch-confirm",
                 "--for",
                 "retrieve",
-                "--confirmed",
-                "yes",
+                *PREFLIGHT_FLAGS,
             )
             self.assertEqual(code, 0, data)
             state = _state_path(root2)
@@ -2470,6 +2478,425 @@ class Part107Tests(unittest.TestCase):
         self.assertIn("part-107 action", procedure)
         self.assertIn("human launch confirmation before a simulated flight can launch or move", field_dronerepeater.LIMITS)
         self.assertIn("no autonomous pursuit", field_dronerepeater.LIMITS)
+
+
+class FollowUpTests(unittest.TestCase):
+    def test_preflight_named_checks_are_required_and_stored_in_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _seed_plan(root)
+            code, data = _ws_raw(
+                root, "drone-repeater", "launch-confirm", "--for", "deploy", "--confirmed", "yes"
+            )
+            self.assertEqual(code, 1, data)
+            self.assertTrue(data["refused"])
+            self.assertIn("must confirm each named preflight check", data["error"])
+            code, data = _ws_raw(
+                root,
+                "drone-repeater",
+                "launch-confirm",
+                "--for",
+                "deploy",
+                "--check-plan-limits",
+                "yes",
+                "--check-airspace",
+                "no",
+            )
+            self.assertEqual(code, 1, data)
+            self.assertIn("airspace", data["error"])
+            self.assertIn("measured wind and gust", data["error"])
+            confirmation = _confirm(root, "deploy")["launch_confirmation"]
+            self.assertTrue(all(confirmation["checked_items"].values()))
+            self.assertEqual(len(confirmation["checked_items"]), 7)
+            self.assertTrue(confirmation["expires_at"])
+            code, data = _ws_raw(root, "drone-repeater", "simulate")
+            self.assertEqual(code, 0, data)
+            run = data["run"]
+            self.assertEqual(run["preflight_checks"], confirmation["checked_items"])
+            self.assertEqual(
+                run["launch_confirmation"]["checked_items"],
+                confirmation["checked_items"],
+            )
+
+    def test_confirmation_expires_and_weather_change_makes_it_stale(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _seed_plan(root)
+            _confirm(root, "deploy")
+            state = _state_path(root)
+            raw = json.loads(state.read_text(encoding="utf-8"))
+            raw["launch_gate"]["deploy"]["confirmed_at"] = "2020-01-01T00:00:00Z"
+            state.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            code, data = _ws_raw(root, "drone-repeater", "simulate")
+            self.assertEqual(code, 1, data)
+            self.assertTrue(data["refused"])
+            self.assertIn("expired", data["error"])
+            code, data = _ws(root, "drone-repeater", "status")
+            self.assertFalse(data["launch_confirmation_ready"])
+            _confirm(root, "deploy")
+            code, data = _ws(root, "drone-repeater", "weather", "--wind-mps", "4", "--gust-mps", "7")
+            self.assertEqual(code, 0, data)
+            code, data = _ws(root, "drone-repeater", "status")
+            self.assertFalse(data["launch_confirmation_ready"])
+            code, data = _ws_raw(root, "drone-repeater", "simulate")
+            self.assertEqual(code, 1, data)
+            self.assertIn("new weather or wind data", data["error"])
+            raw = json.loads(state.read_text(encoding="utf-8"))
+            self.assertIsNone(raw["launch_gate"]["deploy"])
+            _confirm(root, "deploy")
+            code, data = _ws_raw(root, "drone-repeater", "simulate")
+            self.assertEqual(code, 0, data)
+            self.assertEqual(data["run"]["wind_mps"], 4.0)
+            self.assertEqual(data["run"]["gust_mps"], 7.0)
+
+    def test_wind_direction_and_return_leg_headwind_change_return_energy(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _seed_plan(root)
+            _confirm(root, "deploy")
+            code, tail = _ws(
+                root,
+                "drone-repeater",
+                "simulate",
+                "--wind-mps",
+                "5",
+                "--wind-direction",
+                "tailwind",
+            )
+            self.assertEqual(code, 0, tail)
+            run = tail["run"]
+            self.assertEqual(run["return_headwind_mps"], 5.0)
+            self.assertEqual(run["outbound_headwind_mps"], -5.0)
+            tail_return_energy = run["energy_range"]["expected"]["return_energy_pct"]
+            _confirm(root, "deploy")
+            code, head = _ws(
+                root,
+                "drone-repeater",
+                "simulate",
+                "--wind-mps",
+                "5",
+                "--wind-direction",
+                "headwind",
+            )
+            self.assertEqual(code, 0, head)
+            run = head["run"]
+            self.assertEqual(run["return_headwind_mps"], -5.0)
+            head_return_energy = run["energy_range"]["expected"]["return_energy_pct"]
+            self.assertGreater(tail_return_energy, head_return_energy)
+            _confirm(root, "deploy")
+            code, data = _ws(
+                root,
+                "drone-repeater",
+                "simulate",
+                "--outbound-wind-mps",
+                "1",
+                "--return-wind-mps",
+                "7",
+            )
+            self.assertEqual(code, 0, data)
+            self.assertEqual(data["run"]["outbound_headwind_mps"], 1.0)
+            self.assertEqual(data["run"]["return_headwind_mps"], 7.0)
+
+    def test_worst_case_energy_range_refuses_takeoff_below_reserve(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _seed_plan(
+                root,
+                "--wind-uncertainty-mps",
+                "8",
+                "--hover-uncertainty-s",
+                "30",
+                "--battery-uncertainty-pct",
+                "40",
+            )
+            code, data = _ws(root, "drone-repeater", "simulate", "--battery-pct", "75")
+            self.assertEqual(code, 0, data)
+            self.assertEqual(data["outcome"], "no_go_worst_case")
+            self.assertFalse(data["flight_go"])
+            run = data["run"]
+            energy = run["energy_range"]
+            self.assertIn("best", energy)
+            self.assertIn("expected", energy)
+            self.assertIn("worst", energy)
+            self.assertLess(
+                energy["best"]["mission_energy_pct"],
+                energy["worst"]["mission_energy_pct"],
+            )
+            self.assertTrue(energy["worst_case_below_reserve"])
+            self.assertTrue(any("worst-case return" in row for row in data["warnings"]))
+            self.assertIn("energy_range", data["run"])
+
+    def test_drop_zone_warning_and_release_refusal(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _seed_plan(root)
+            code, data = _ws(root, "drone-repeater", "simulate")
+            self.assertEqual(code, 0, data)
+            self.assertEqual(data["outcome"], "deployed")
+            self.assertTrue(any("no drop zone" in row for row in data["warnings"]))
+            code, data = _ws(
+                root,
+                "drone-repeater",
+                "drop-zone",
+                "--canopy-height-m",
+                "12",
+                "--clear-radius-m",
+                "5",
+                "--people-below",
+                "yes",
+                "--animals-below",
+                "no",
+                "--power-lines",
+                "yes",
+                "--roads",
+                "no",
+                "--water",
+                "no",
+                "--landowner-permission",
+                "no",
+            )
+            self.assertEqual(code, 0, data)
+            self.assertFalse(data["clear"])
+            self.assertTrue(data["warnings"])
+            _confirm(root, "deploy")
+            code, data = _ws_raw(root, "drone-repeater", "simulate")
+            self.assertEqual(code, 1, data)
+            self.assertTrue(data["refused"])
+            self.assertIn("drop zone", data["error"])
+            code, data = _ws(
+                root,
+                "drone-repeater",
+                "drop-zone",
+                "--canopy-height-m",
+                "12",
+                "--clear-radius-m",
+                "15",
+                "--people-below",
+                "no",
+                "--animals-below",
+                "no",
+                "--power-lines",
+                "no",
+                "--roads",
+                "no",
+                "--water",
+                "no",
+                "--landowner-permission",
+                "yes",
+            )
+            self.assertEqual(code, 0, data)
+            self.assertTrue(data["clear"])
+            code, data = _ws(root, "drone-repeater", "simulate")
+            self.assertEqual(code, 0, data)
+            self.assertEqual(data["outcome"], "deployed")
+            self.assertTrue(data["run"]["drop_zone_id"].startswith("dz-"))
+
+    def test_limits_is_read_only_and_uses_no_confirmation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            plan = _seed_plan(root)
+            state = _state_path(root)
+            before = state.read_bytes()
+            code, data = _ws_raw(root, "drone-repeater", "limits")
+            self.assertEqual(code, 0, data)
+            self.assertTrue(data["read_only"])
+            self.assertFalse(data["writes_state"])
+            self.assertFalse(data["confirmation_required"])
+            self.assertFalse(data["confirmation_used"])
+            self.assertFalse(data["runs_written"])
+            self.assertLessEqual(data["highest_wind_mps"], plan["wind_limit_mps"])
+            self.assertIsNotNone(data["lowest_battery_pct"])
+            self.assertGreater(data["lowest_battery_pct"], plan["low_battery_pct"])
+            self.assertGreater(data["longest_hover_s"], 0)
+            self.assertEqual(state.read_bytes(), before)
+            raw = json.loads(state.read_text(encoding="utf-8"))
+            self.assertEqual(raw["runs"], [])
+
+    def test_site_survey_hashes_photos_and_plan_warns_when_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = Path(td) / "tree.jpg"
+            original = b"\xff\xd8fake-survey-photo"
+            source.write_bytes(original)
+            code, data = _ws_raw(root, "drone-repeater", "site-survey", "North ridge")
+            self.assertEqual(code, 2, data)
+            code, data = _ws(
+                root,
+                "drone-repeater",
+                "site-survey",
+                "North ridge",
+                "--structure-health",
+                "good",
+                "--access",
+                "gate track",
+                "--owner-permission",
+                "yes",
+                "--hazards",
+                "none near drop",
+                "--photo",
+                str(source),
+            )
+            self.assertEqual(code, 0, data)
+            survey = data["survey"]
+            self.assertEqual(len(survey["photos"]), 1)
+            photo = survey["photos"][0]
+            import hashlib
+
+            self.assertEqual(photo["sha256"], hashlib.sha256(original).hexdigest())
+            copied = root / photo["path"]
+            self.assertTrue(copied.is_file())
+            self.assertEqual(copied.read_bytes(), original)
+            self.assertEqual(source.read_bytes(), original)
+            code, data = _ws(root, "drone-repeater", "plan-set", "North ridge")
+            self.assertEqual(code, 0, data)
+            self.assertEqual(data["plan"]["survey_id"], survey["id"])
+            self.assertFalse(any("site survey" in row for row in data["warnings"]))
+
+            root2 = Path(td) / "nosurvey"
+            code, data = _ws(root2, "drone-repeater", "plan-set", "No survey ridge")
+            self.assertEqual(code, 0, data)
+            self.assertTrue(any("site survey" in row for row in data["warnings"]))
+
+    def test_rough_mesh_range_estimate_is_labelled_and_read_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            code, data = _ws_raw(
+                root,
+                "drone-repeater",
+                "range",
+                "--mount-height-m",
+                "20",
+                "--antenna-height-m",
+                "1",
+                "--radio-preset",
+                "long-slow",
+                "--terrain-penalty-pct",
+                "30",
+            )
+            self.assertEqual(code, 0, data)
+            self.assertTrue(data["rough_estimate"])
+            self.assertFalse(data["coverage_promise"])
+            self.assertTrue(data["read_only"])
+            self.assertIn("rough estimate only", data["estimate_label"])
+            self.assertIn("not a coverage promise", data["warning"])
+            self.assertGreater(data["range_m"], 0)
+            self.assertEqual(data["antenna_agl_m"], 21.0)
+            self.assertFalse(_state_path(root).exists())
+            code, hilly = _ws(
+                root,
+                "drone-repeater",
+                "range",
+                "--mount-height-m",
+                "20",
+                "--radio-preset",
+                "long-slow",
+                "--terrain-penalty-pct",
+                "70",
+            )
+            self.assertEqual(code, 0, hilly)
+            self.assertLess(hilly["range_m"], data["range_m"])
+
+    def test_privacy_redaction_and_confirmed_archive_or_clear(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _seed_deploy(root)
+            state = _state_path(root)
+            raw = json.loads(state.read_text(encoding="utf-8"))
+            raw["runs"][0]["created_at"] = "2020-01-01T00:00:00Z"
+            state.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            before = state.read_bytes()
+            code, data = _ws(root, "drone-repeater", "privacy", "--older-than-days", "30")
+            self.assertEqual(code, 0, data)
+            self.assertFalse(data["encrypted"])
+            self.assertTrue(data["read_only"])
+            self.assertEqual(data["retention"]["old_run_count"], 1)
+            self.assertTrue(data["warnings"])
+            self.assertEqual(state.read_bytes(), before)
+            self.assertNotIn("North ridge", json.dumps(data["runs_summary"]))
+            code, data = _ws(root, "drone-repeater", "runs")
+            self.assertNotIn("North ridge", json.dumps(data["runs"]))
+            self.assertTrue(data["runs"][0]["site_label_redacted"])
+            code, data = _ws(
+                root, "drone-repeater", "archive", "--mode", "archive", "--older-than-days", "30"
+            )
+            self.assertEqual(code, 1, data)
+            self.assertIn("must confirm", data["error"])
+            self.assertEqual(state.read_bytes(), before)
+            code, data = _ws(
+                root,
+                "drone-repeater",
+                "archive",
+                "--mode",
+                "archive",
+                "--older-than-days",
+                "30",
+                "--confirmed",
+                "yes",
+            )
+            self.assertEqual(code, 0, data)
+            self.assertEqual(data["archived_count"], 1)
+            self.assertEqual(data["remaining_run_count"], 0)
+            archive = root / ".offgrid" / "field" / field_dronerepeater.ARCHIVE_FILENAME
+            self.assertTrue(archive.is_file())
+            self.assertNotIn("North ridge", archive.read_text(encoding="utf-8"))
+            raw = json.loads(state.read_text(encoding="utf-8"))
+            self.assertEqual(raw["runs"], [])
+            _seed_plan(root, "--distance-m", "250")
+            code, data = _ws(root, "drone-repeater", "simulate")
+            self.assertEqual(code, 0, data)
+            raw = json.loads(state.read_text(encoding="utf-8"))
+            raw["runs"][0]["created_at"] = "2020-01-01T00:00:00Z"
+            state.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+            code, data = _ws(
+                root,
+                "drone-repeater",
+                "archive",
+                "--mode",
+                "clear",
+                "--older-than-days",
+                "30",
+                "--confirmed",
+                "yes",
+            )
+            self.assertEqual(code, 0, data)
+            self.assertEqual(data["cleared_count"], 1)
+            self.assertEqual(data["remaining_run_count"], 0)
+
+    def test_cold_weather_battery_penalty_is_labelled_and_reduces_battery(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _seed_plan(root)
+            code, normal = _ws(root, "drone-repeater", "simulate")
+            self.assertEqual(code, 0, normal)
+            _confirm(root, "deploy")
+            code, cold = _ws(
+                root,
+                "drone-repeater",
+                "simulate",
+                "--air-temp-c",
+                "-10",
+            )
+            self.assertEqual(code, 0, cold)
+            run = cold["run"]
+            self.assertTrue(run["cold_weather"]["applied"])
+            self.assertEqual(run["cold_weather"]["battery_penalty_pct"], 10.0)
+            self.assertTrue(any("conservative" in row for row in cold["warnings"]))
+            self.assertLess(run["battery_end_pct"], normal["run"]["battery_end_pct"])
+            code, data = _ws(
+                root,
+                "drone-repeater",
+                "weather",
+                "--wind-mps",
+                "3",
+                "--air-temp-c",
+                "-5",
+            )
+            self.assertEqual(code, 0, data)
+            _confirm(root, "deploy")
+            code, data = _ws(root, "drone-repeater", "simulate")
+            self.assertEqual(code, 0, data)
+            self.assertTrue(data["run"]["cold_weather"]["applied"])
+            self.assertEqual(data["run"]["cold_weather"]["air_temp_c"], -5.0)
 
 
 if __name__ == "__main__":

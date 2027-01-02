@@ -591,16 +591,31 @@ without a recorded human launch confirmation (`launch-confirm`). The
 even when the drone weighs under 250 g. Retrieval is simulated as a second
 flight. See [docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
 
+The launch gate now uses seven named preflight checks, confirmations expire
+after 15 minutes and become stale when new weather or wind data is recorded,
+run energy reports best, expected and worst with owner-set uncertainty ranges,
+and returns use the return-leg headwind. Site surveys with hashed photos,
+weather records, drop zone and ground clearance records, read-only no-go limits,
+rough mesh range estimates, privacy and retention review, confirmed archive or
+clear of old runs, redacted summary labels and a drone flight checklist with a
+Part 107 quick list are included. `offgrid field-alerts` also shows open drone
+retrieval markers, drones that landed away from launch and overdue or missed
+check-ins with last-heard age. See [docs/FIELD_TOOLS.md](docs/FIELD_TOOLS.md).
+
 ```console
-offgrid drone-repeater plan-set "North ridge" --mount-height-m 12 --geofence-m 450 --radio meshtastic
-offgrid drone-repeater launch-confirm --for deploy --confirmed yes
+offgrid drone-repeater site-survey "North ridge" --structure-health good --access "track from gate" --owner-permission yes --hazards "none near drop"
+offgrid drone-repeater plan-set "North ridge" --mount-height-m 12 --geofence-m 450 --radio meshtastic --wind-uncertainty-mps 2 --hover-uncertainty-s 5 --battery-uncertainty-pct 10
+offgrid drone-repeater drop-zone --canopy-height-m 12 --clear-radius-m 15 --people-below no --animals-below no --power-lines no --roads no --water no --landowner-permission yes
+offgrid drone-repeater weather --wind-mps 3 --gust-mps 5 --air-temp-c 12
+offgrid drone-repeater launch-confirm --for deploy --check-plan-limits yes --check-wind-gust yes --check-airspace yes --check-people-drop-zone yes --check-payload-mount yes --check-battery yes --check-failsafe yes
 offgrid drone-repeater simulate --wind-mps 3 --gust-mps 5 --battery-pct 80
-offgrid drone-repeater launch-confirm --for deploy --confirmed yes
-offgrid drone-repeater simulate --fault gps-loss --fault-phase outbound
 offgrid drone-repeater checkin --heard yes --hops 2
-offgrid drone-repeater launch-confirm --for retrieve --confirmed yes
+offgrid drone-repeater launch-confirm --for retrieve --check-plan-limits yes --check-wind-gust yes --check-airspace yes --check-people-drop-zone yes --check-payload-mount yes --check-battery yes --check-failsafe yes
 offgrid drone-repeater retrieve
 offgrid drone-repeater markers
+offgrid drone-repeater limits
+offgrid drone-repeater range --mount-height-m 12 --antenna-height-m 0.5 --tx-power-dbm 20 --radio-preset long-fast --terrain-penalty-pct 20
+offgrid drone-repeater privacy
 offgrid drone-repeater part-107 --purpose business --weight-g 249 --pilot-certificate yes --registered yes
 ```
 

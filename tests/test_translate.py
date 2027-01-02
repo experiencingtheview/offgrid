@@ -190,7 +190,7 @@ class LocalizationTests(unittest.TestCase):
                 [c["id"] for c in spanish["checklists"]],
             )
             self.assertEqual(len(spanish["cards"]), 4)
-            self.assertEqual(len(spanish["checklists"]), 9)
+            self.assertEqual(len(spanish["checklists"]), 10)
             for card in spanish["cards"]:
                 self.assertNotEqual(card["title"], "")
                 self.assertIn("LLAME PRIMERO", card["text"])
@@ -199,8 +199,14 @@ class LocalizationTests(unittest.TestCase):
             for checklist_id in ("before_work", "water", "fire", "first_aid", "power"):
                 self.assertIn("Comprobaciones:", spanish_checklists[checklist_id]["text"])
                 self.assertNotEqual(spanish_checklists[checklist_id]["title"], "")
-            # The four later safety checklists stay in English for now.
-            for checklist_id in ("cistern_disinfection", "battery_fire", "road_stop_lines", "night_power"):
+            # The five later safety checklists stay in English for now.
+            for checklist_id in (
+                "cistern_disinfection",
+                "battery_fire",
+                "road_stop_lines",
+                "night_power",
+                "drone_repeater_flight",
+            ):
                 self.assertEqual(
                     spanish_checklists[checklist_id]["text"], english_checklists[checklist_id]["text"]
                 )
@@ -1196,7 +1202,7 @@ class FieldHttpSpanishTests(unittest.TestCase):
             self.assertEqual(data["cards"][0]["title"], "Primeros auxilios")
             self.assertIn("LLAME PRIMERO", data["cards"][0]["text"])
             self.assertEqual(len(data["cards"]), 4)
-            self.assertEqual(len(data["checklists"]), 9)
+            self.assertEqual(len(data["checklists"]), 10)
             checklists_by_id = {item["id"]: item for item in data["checklists"]}
             self.assertIn("Comprobaciones:", checklists_by_id["before_work"]["text"])
             self.assertNotIn("Comprobaciones:", checklists_by_id["battery_fire"]["text"])

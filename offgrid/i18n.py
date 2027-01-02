@@ -513,7 +513,7 @@ def coverage_report() -> Dict[str, Any]:
             "Command Center core navigation, main panel labels and first-run setup labels",
         ],
         "not_covered": [
-            "Phone Field safety checklists added later (cistern disinfection, battery fire and swelling, road and trail stop lines, night power steps) stay in English",
+            "Phone Field safety checklists added later (cistern disinfection, battery fire and swelling, road and trail stop lines, night power steps, drone repeater flight and Part 107 quick list) stay in English",
             "AR Field diagnostics dialogs and some dynamic component readouts can stay in English",
             "Command Center long help text, deep field-tool panels, dynamic goal tiles and live server messages can stay in English",
             "Studio chat replies, model notes and some live server messages can stay in English",

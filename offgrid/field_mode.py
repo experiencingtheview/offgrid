@@ -569,6 +569,31 @@ _FIELD_CHECKLISTS: Tuple[Dict[str, Any], ...] = (
             _link("library", "appropedia", "Open the practical sustainability library"),
         ],
     },
+    {
+        "id": "drone_repeater_flight",
+        "title": "Drone repeater flight and Part 107 quick list",
+        "summary": "Plan a simulated repeater drop with launch, release, check-in and retrieval steps, stop lines and a Part 107 quick list. OffGrid never flies or releases anything.",
+        "steps": [
+            "Before launch: record a site survey and a clear drop zone in drone-repeater, check the plan, limits, measured wind and gust, airspace, people and drop zone, payload and mount security, battery level and failsafe, and record all seven named checks in launch-confirm.",
+            "Launch only with a fresh human confirmation, within the plan wind and gust limits, with a working non-GPS fallback, and with the drone in visual line of sight. Do not launch if wind, gust, battery or airspace is not clear.",
+            "Confirm the release area is clear: no people or animals below, no power lines, roads or water under the drop, the clear drop radius is big enough, and the owner or landowner gave permission. Do not drop the node where it creates an undue hazard.",
+            "Release the simulated node only over the recorded clear drop zone. In real flight, secure the node, mount and release hardware and check all-up weight before takeoff.",
+            "After release, record a mesh check-in. Note the last-heard time; a missed check-in does not prove the node failed, so check the site or plan a retrieval flight.",
+            "Retrieval: record a new launch confirmation before the second simulated flight, pick up the node, return to launch and resolve any retrieval marker only after a person confirms recovery.",
+            "Part 107 quick list: work, business or community-network use needs a Part 107 remote pilot certificate even when the drone is under 250 g. Register every Part 107 drone and mark the number, comply with Remote ID, and take and carry TRUST for pure recreational flight.",
+            "Part 107 limits: stay at or below 400 ft above ground level in Class G airspace (structure exception or waiver for higher), get FAA authorization in controlled airspace, keep visual line of sight, fly at 100 mph groundspeed or less, keep 3 statute miles visibility and cloud clearance, follow operations-over-people rules, use night anti-collision lighting, and keep under 55 lb.",
+        ],
+        "stop_conditions": [
+            "Stop for any injury, rotor strike, fire, smoke, swelling battery, lost aircraft, aircraft near another aircraft, or people or animals in the drop zone. Keep people away and call local emergency services.",
+            "Do not launch if wind, gust, battery, link, GPS/fallback navigation, airspace or landowner permission is not clear. Never rely on GPS alone and never fly over people without compliant aircraft or a waiver.",
+            "This checklist is general field guidance, not legal advice, flight approval or FAA authorization. If you are unsure, do not fly; check current FAA sources, weather and local rules and get expert help.",
+        ],
+        "links": [
+            _link("learn", "electrical-safety", "Open the electrical safety lesson"),
+            _link("learn", "survival-priorities", "Open the survival priorities lesson"),
+            _link("library", "disaster", "Open the post-disaster library"),
+        ],
+    },
 )
 
 _CHECKLIST_IDS: Tuple[str, ...] = tuple(item["id"] for item in _FIELD_CHECKLISTS)

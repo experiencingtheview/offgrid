@@ -34,7 +34,7 @@ Open the Phone Field page and use the **Language** selector (`English` or
   labels and notices, and install text;
 - all four emergency cards: first aid, water, fire and power;
 - the five base field checklists: before work, water, fire, first aid and power
-  (the four later safety checklists stay in English);
+  (the five later safety checklists stay in English);
 - the emergency phrasebook categories and labels.
 
 The Spanish text is human-written in `offgrid/i18n.py`. It is not a model
@@ -303,8 +303,9 @@ Covered in Spanish in this round:
 
 Not covered yet (still English):
 
-- the 4 later Phone Field safety checklists (cistern disinfection, battery fire
-  and swelling, road and trail stop lines, night power steps);
+- the 5 later Phone Field safety checklists (cistern disinfection, battery fire
+  and swelling, road and trail stop lines, night power steps, drone repeater
+  flight and Part 107 quick list);
 - Command Center long help text, deep Field/Hub/Security/Library/Coding/System
   tool labels, dynamic goal tiles and live server messages;
 - AR Field diagnostics dialogs and some dynamic component readouts;

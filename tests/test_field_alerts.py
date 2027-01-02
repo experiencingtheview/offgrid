@@ -10,7 +10,13 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from offgrid import field_alerts, field_batterywatch, field_iceload, field_roadreport
+from offgrid import (
+    field_alerts,
+    field_batterywatch,
+    field_dronerepeater,
+    field_iceload,
+    field_roadreport,
+)
 from offgrid.field_alerts import FieldAlerts
 from offgrid.field_convoy import Convoy
 from offgrid.field_p5common import stamp
@@ -120,7 +126,7 @@ class FieldAlertsTests(unittest.TestCase):
         self.assertEqual(data["warning_count"], 2)
         self.assertEqual(
             data["by_source"],
-            {"ice-load": 1, "battery-watch": 1, "road-report": 2},
+            {"ice-load": 1, "battery-watch": 1, "road-report": 2, "drone-repeater": 0},
         )
         self.assertTrue(data["road_sharing"])
         self.assertEqual(data["errors"], [])
@@ -155,7 +161,10 @@ class FieldAlertsTests(unittest.TestCase):
         ice.acknowledge(site["id"])
         battery.acknowledge(pack["id"])
         acked = FieldAlerts(self.ws, radio_path=self.radio, clock=self.clock).status()
-        self.assertEqual(acked["by_source"], {"ice-load": 0, "battery-watch": 0, "road-report": 2})
+        self.assertEqual(
+            acked["by_source"],
+            {"ice-load": 0, "battery-watch": 0, "road-report": 2, "drone-repeater": 0},
+        )
         self.assertEqual(acked["critical_count"], 0)
         self.assertEqual(acked["total_count"], 2)
 
@@ -196,6 +205,67 @@ class FieldAlertsTests(unittest.TestCase):
         self.assertEqual(code, 0, out + err)
         self.assertEqual(json.loads(out)["total_count"], 0)
         self.assertFalse(missing.exists(), "read-only view must not create a workspace")
+
+
+    def test_drone_alerts_show_markers_landed_away_and_stale_checkins(self) -> None:
+        sim = field_dronerepeater.DroneRepeaterSimulator(self.ws, clock=self.clock)
+        checks = {
+            key: "yes"
+            for key, _dest, _label in field_dronerepeater.PREFLIGHT_CHECKS
+        }
+        sim.plan_set("North ridge")
+        sim.launch_confirm(flight_kind="deploy", checks=checks)
+        sim.simulate()
+        self.clock.now += 25 * 3600
+        state_dir = self.ws / ".offgrid" / "field"
+        before = {
+            path.name: path.read_bytes()
+            for path in sorted(state_dir.glob("*.json"))
+        }
+        data = FieldAlerts(self.ws, clock=self.clock).status()
+        after = {
+            path.name: path.read_bytes()
+            for path in sorted(state_dir.glob("*.json"))
+        }
+        self.assertEqual(before, after, "drone alerts must be read-only")
+        self.assertTrue(data["read_only"])
+        drone_alerts = [
+            row for row in data["alerts"] if row["source"] == "drone-repeater"
+        ]
+        overdue = next(
+            row for row in drone_alerts if row["alert_type"] == "checkin_overdue"
+        )
+        self.assertTrue(overdue["stale"])
+        self.assertTrue(overdue["last_heard_stale"])
+        self.assertGreaterEqual(overdue["last_heard_age_seconds"], 25 * 3600)
+        self.assertIn("ago", overdue["last_heard_display"])
+        self.assertIn("stale", overdue["last_heard_display"])
+        self.assertNotIn("North ridge", json.dumps(drone_alerts))
+        sim.checkin(heard="no")
+        FieldAlerts(self.ws, clock=self.clock).status()
+        data = FieldAlerts(self.ws, clock=self.clock).status()
+        drone_alerts = [
+            row for row in data["alerts"] if row["source"] == "drone-repeater"
+        ]
+        missed = next(
+            row for row in drone_alerts if row["alert_type"] == "checkin_missed"
+        )
+        self.assertIn("last_heard_at", missed)
+        self.assertIn("stale", missed)
+        sim.plan_set("Far ridge", distance_m=900)
+        sim.launch_confirm(flight_kind="deploy", checks=checks)
+        sim.simulate(fault="low-battery", fault_phase="site")
+        data = FieldAlerts(self.ws, clock=self.clock).status()
+        drone_alerts = [
+            row for row in data["alerts"] if row["source"] == "drone-repeater"
+        ]
+        types = {row["alert_type"] for row in drone_alerts}
+        self.assertIn("open_retrieval_marker", types)
+        self.assertIn("drone_landed_away", types)
+        self.assertGreater(data["by_source"]["drone-repeater"], 0)
+        self.assertEqual(data["errors"], [])
+        text = FieldAlerts(self.ws, clock=self.clock).format_status(data)
+        self.assertIn("drone-repeater", text)
 
 
 if __name__ == "__main__":
